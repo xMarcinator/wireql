@@ -43,14 +43,15 @@ let op = schema::query(query::user(1, UserCard::select()));
 | `wireql-schema` | Schema model and parser for `.wql` files |
 | `wireql-core` | Wire format: values, request and response encoding |
 | `wireql-client` | Typed selectors and `Operation` (encode request, decode response) |
-| `wireql-server` | Executor: runs a decoded request against resolvers |
+| `wireql-server` | Executor: runs a decoded request against resolvers, concurrently |
+| `wireql-loader` | Batches the lookups that nested resolvers make |
 | `wireql-codegen` | Generates Rust from a schema, for use in `build.rs` |
 | `wireql-macros` | `#[derive(Select)]` and `#[wireql::schema]` (schema defined in Rust) |
 | `wireql` | Facade re-exporting core, client and server (features `client`, `server`) |
 | `example` | A small blog API from a `.wql` file |
 | `example-code-first` | The same API defined in Rust: an `api` package and an `app` using it |
 
-Only `wireql-macros` has external dependencies (`syn`, `quote`, `proc-macro2`). The examples also use `tokio`.
+External dependencies: `wireql-macros` uses `syn`, `quote` and `proc-macro2`; `wireql-server` and `wireql-loader` use `futures-util`. No crate depends on a runtime; the examples and tests use `tokio`.
 
 ## Defining a schema
 
@@ -247,7 +248,46 @@ let response: Vec<u8> = server::execute(&backend, &request_bytes).await;
 - All futures are `Send`, so `execute` can run inside `tokio::spawn` or an axum handler. In return, the resolver type and the values behind structs must be `Send + Sync`.
 - Defaults are applied before a method is called.
 - A method that returns `Err` makes its field null and adds an entry to the response's error list; if the field is non-nullable, the failure moves up to the nearest nullable parent.
-- Fields are resolved one after another, in selection order.
+- Sibling fields and list items are resolved concurrently. The root fields of a mutation are the exception: they run one after another, in selection order.
+
+## Batching nested lookups
+
+A query such as `users { posts { author { name } } }` would normally ask the
+database for posts once per user and for an author once per post. Because
+fields are resolved concurrently, a `Loader` can collect those lookups and
+make one call per level:
+
+```rust
+let posts_by_author = Loader::new(move |author_ids: Vec<u64>| {
+    let db = db.clone();
+    async move {
+        // one query: SELECT .. WHERE author_id IN (..)
+        db.posts_for_authors(&author_ids).await       // HashMap<u64, Vec<PostRow>>
+    }
+});
+
+// in the resolver for User.posts
+async fn user_posts(&self, parent: &UserRow, first: u32) -> Result<Vec<PostRow>, String> {
+    let posts = self.posts_by_author.load(parent.id).await?.unwrap_or_default();
+    Ok(posts.into_iter().take(first as usize).collect())
+}
+```
+
+A batch is sent as soon as one of these holds:
+
+| Trigger | Meaning | Setting |
+|---|---|---|
+| Idle | No new key arrived since the waiting resolvers were last polled, so everything that can join has joined | always on |
+| Limit | The batch holds the maximum number of keys | `.max_batch(n)`, default 1000 |
+| Timeout | The batch has been open this long while keys keep arriving | `.max_wait(d)`, default 10 ms |
+
+- The idle check needs no timer: a resolver waiting on a batch yields once, which lets every other ready resolver add its key first. A lone `load` costs one extra poll, not a delay.
+- Keys are deduplicated within a batch. A key the batch function leaves out comes back as `None`.
+- Nothing is cached between batches.
+- Resolvers in different branches of a request share a batch when they use the same loader.
+- A resolver that awaits something else before calling `load` (another I/O call, say) joins whichever batch is open when it gets there, so its keys may land in a later batch.
+
+With 500 users in the example, the nested query above makes 2 batched lookups instead of 1,500 single ones.
 
 ## Wire format (version 1)
 
@@ -312,7 +352,7 @@ further space.
 
 ## Not done yet
 
-- Concurrent field resolution and batching (fields are awaited one at a time, so a list of N items makes N sequential calls).
+- Caching in loaders, and a time-based idle window for resolvers whose keys arrive after other I/O.
 - Struct-typed arguments (input objects).
 - Subscriptions and streamed responses.
 - A parser for the text form of requests (printing exists, for logs).

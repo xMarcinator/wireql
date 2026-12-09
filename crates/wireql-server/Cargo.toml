@@ -6,3 +6,4 @@ edition.workspace = true
 
 [dependencies]
 wireql-core.workspace = true
+futures-util = "0.3"

@@ -1,0 +1,11 @@
+[package]
+name = "wireql-loader"
+description = "Batches keyed lookups made by concurrently running resolvers"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+futures-util = "0.3"
+
+[dev-dependencies]
+tokio.workspace = true

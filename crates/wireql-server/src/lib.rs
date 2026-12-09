@@ -2,6 +2,8 @@
 //!
 //! Execution is async and does not depend on a particular runtime. All
 //! futures are `Send`, so a request can run on a multi-threaded executor.
+//! Fields are resolved concurrently; pair that with `wireql-loader` to batch
+//! the lookups nested resolvers make.
 //!
 //! Most servers do not implement [`Resolver`] by hand: generated code provides
 //! a typed `Resolvers` trait and adapts it to this one.
@@ -9,7 +11,9 @@
 use std::any::Any;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Mutex;
 
+use futures_util::future::join_all;
 use wireql_core::schema::{Field, Kind, Type};
 use wireql_core::{check_leaf, literal_value, FieldError, FieldSel, Op, Request, Response, Schema, Sub, Value};
 
@@ -63,60 +67,95 @@ pub async fn execute(schema: &Schema, resolver: &dyn Resolver, request: &[u8]) -
 
 /// Run an already decoded (and therefore valid) request.
 ///
-/// Fields are resolved one after another, in selection order. Mutations
-/// rely on that order.
+/// Sibling fields and the items of a list are resolved concurrently, so
+/// resolvers that share a batching loader end up in the same batch. The root
+/// fields of a mutation are the exception: they run one after another, in
+/// selection order.
 pub async fn execute_request(schema: &Schema, resolver: &dyn Resolver, request: &Request) -> Response {
-    let root = match request.op {
-        Op::Query => schema.query,
-        Op::Mutation => schema.mutation,
+    let (root, serial) = match request.op {
+        Op::Query => (schema.query, false),
+        Op::Mutation => (schema.mutation, true),
     };
     let Some(root) = root else {
         return Response::failure("the schema does not support this operation");
     };
-    let mut run = Run { schema, resolver, errors: Vec::new(), path: Vec::new() };
-    let data = run.object(root, &(), &request.selection).await.ok();
-    Response { data, errors: run.errors }
+    let run = Run { schema, resolver, errors: Mutex::new(Vec::new()) };
+    let data = run.object(root, &(), &request.selection, None, serial).await.ok();
+    let mut errors = run.errors.into_inner().unwrap_or_else(|e| e.into_inner());
+    // Resolution order is not fixed, so sort for a stable response.
+    errors.sort_by(|a, b| a.path.cmp(&b.path));
+    Response { data, errors }
 }
 
 /// Marker: a non-nullable value failed, so the failure moves up to the
 /// nearest nullable parent. The error itself is already recorded.
 struct Failed;
 
+/// Where in the response a value belongs: a linked list up to the root, so
+/// concurrent branches need no shared, mutable path.
+#[derive(Clone, Copy)]
+struct Path<'p> {
+    parent: Option<&'p Path<'p>>,
+    segment: u32,
+}
+
+fn path_to_vec(path: Option<&Path>) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut next = path;
+    while let Some(p) = next {
+        out.push(p.segment);
+        next = p.parent;
+    }
+    out.reverse();
+    out
+}
+
 struct Run<'a> {
     schema: &'a Schema,
     resolver: &'a dyn Resolver,
-    errors: Vec<FieldError>,
-    path: Vec<u32>,
+    errors: Mutex<Vec<FieldError>>,
 }
 
 impl<'a> Run<'a> {
-    fn fail<T>(&mut self, message: impl Into<String>) -> Result<T, Failed> {
-        self.errors.push(FieldError { path: self.path.clone(), message: message.into() });
+    fn fail<T>(&self, path: Option<&Path>, message: impl Into<String>) -> Result<T, Failed> {
+        let error = FieldError { path: path_to_vec(path), message: message.into() };
+        self.errors.lock().unwrap_or_else(|e| e.into_inner()).push(error);
         Err(Failed)
     }
 
     // `object` and `complete` call each other, so they return boxed futures.
     fn object<'b>(
-        &'b mut self,
+        &'b self,
         st: usize,
         parent: &'b (dyn Any + Send + Sync),
         sel: &'b [FieldSel],
+        path: Option<&'b Path<'b>>,
+        serial: bool,
     ) -> BoxFuture<'b, Result<Value, Failed>> {
         Box::pin(async move {
-            let schema: &'a Schema = self.schema;
-            let def = &schema.structs[st];
+            let def = &self.schema.structs[st];
+            let fields = sel.iter().enumerate().map(|(i, f)| async move {
+                let here = Path { parent: path, segment: i as u32 };
+                match def.field(f.id) {
+                    Some(fd) => self.field(st, fd, parent, f, &here).await,
+                    None => self.fail(Some(&here), format!("`{}` has no field with id {}", def.name, f.id)),
+                }
+            });
+            let results = if serial {
+                let mut results = Vec::with_capacity(sel.len());
+                for field in fields {
+                    results.push(field.await);
+                }
+                results
+            } else {
+                join_all(fields).await
+            };
+
             let mut items = Vec::with_capacity(sel.len());
-            for (i, f) in sel.iter().enumerate() {
-                self.path.push(i as u32);
-                let fd = def.field(f.id);
-                let result = match fd {
-                    Some(fd) => self.field(st, fd, parent, f).await,
-                    None => self.fail(format!("`{}` has no field with id {}", def.name, f.id)),
-                };
-                self.path.pop();
+            for (f, result) in sel.iter().zip(results) {
                 match result {
                     Ok(v) => items.push(v),
-                    Err(Failed) if fd.is_some_and(|fd| fd.ty.nullable) => items.push(Value::Null),
+                    Err(Failed) if def.field(f.id).is_some_and(|fd| fd.ty.nullable) => items.push(Value::Null),
                     Err(Failed) => return Err(Failed),
                 }
             }
@@ -125,11 +164,12 @@ impl<'a> Run<'a> {
     }
 
     async fn field(
-        &mut self,
+        &self,
         st: usize,
         fd: &Field,
         parent: &(dyn Any + Send + Sync),
         f: &FieldSel,
+        path: &Path<'_>,
     ) -> Result<Value, Failed> {
         let args = fd
             .args
@@ -141,31 +181,39 @@ impl<'a> Run<'a> {
             })
             .collect();
         match self.resolver.resolve(st, fd.id, parent, args).await {
-            Ok(out) => self.complete(&fd.ty, &f.sub, out).await,
-            Err(message) => self.fail(message),
+            Ok(out) => self.complete(&fd.ty, &f.sub, out, path).await,
+            Err(message) => self.fail(Some(path), message),
         }
     }
 
     /// Turn a resolver's output into a response value, resolving nested selections.
-    fn complete<'b>(&'b mut self, ty: &'b Type, sub: &'b Sub, out: Out) -> BoxFuture<'b, Result<Value, Failed>> {
+    fn complete<'b>(
+        &'b self,
+        ty: &'b Type,
+        sub: &'b Sub,
+        out: Out,
+        path: &'b Path<'b>,
+    ) -> BoxFuture<'b, Result<Value, Failed>> {
         Box::pin(async move {
             if matches!(out, Out::Null | Out::Value(Value::Null)) {
                 if ty.nullable {
                     return Ok(Value::Null);
                 }
-                return self.fail("resolver returned null for a non-nullable value");
+                return self.fail(Some(path), "resolver returned null for a non-nullable value");
             }
             match (&ty.kind, sub, out) {
                 (_, Sub::None, Out::Value(v)) => match check_leaf(self.schema, ty, &v) {
                     Ok(()) => Ok(v),
-                    Err(e) => self.fail(format!("resolver returned a value of the wrong type: {e}")),
+                    Err(e) => self.fail(Some(path), format!("resolver returned a value of the wrong type: {e}")),
                 },
                 (Kind::List(item), _, Out::List(outs)) => {
-                    let mut xs = Vec::with_capacity(outs.len());
-                    for (i, out) in outs.into_iter().enumerate() {
-                        self.path.push(i as u32);
-                        let result = self.complete(item, sub, out).await;
-                        self.path.pop();
+                    let results = join_all(outs.into_iter().enumerate().map(|(i, out)| async move {
+                        let here = Path { parent: Some(path), segment: i as u32 };
+                        self.complete(item, sub, out, &here).await
+                    }))
+                    .await;
+                    let mut xs = Vec::with_capacity(results.len());
+                    for result in results {
                         match result {
                             Ok(v) => xs.push(v),
                             Err(Failed) if item.nullable => xs.push(Value::Null),
@@ -175,24 +223,26 @@ impl<'a> Run<'a> {
                     Ok(Value::List(xs))
                 }
                 (Kind::Struct(s), Sub::Object(sel), Out::Object(parent)) => {
-                    self.object(*s, parent.as_ref(), sel).await
+                    self.object(*s, parent.as_ref(), sel, Some(path), false).await
                 }
                 (Kind::Union(u), Sub::Union(variants), Out::Union(vid, parent)) => {
-                    let schema: &'a Schema = self.schema;
-                    let udef = &schema.unions[*u];
+                    let udef = &self.schema.unions[*u];
                     let Some(s) = udef.variant(vid) else {
-                        return self
-                            .fail(format!("resolver returned unknown variant {vid} of union `{}`", udef.name));
+                        return self.fail(
+                            Some(path),
+                            format!("resolver returned unknown variant {vid} of union `{}`", udef.name),
+                        );
                     };
                     match variants.iter().find(|(id, _)| *id == vid) {
-                        Some((_, sel)) => {
-                            Ok(Value::Union(vid, Box::new(self.object(s, parent.as_ref(), sel).await?)))
-                        }
+                        Some((_, sel)) => Ok(Value::Union(
+                            vid,
+                            Box::new(self.object(s, parent.as_ref(), sel, Some(path), false).await?),
+                        )),
                         // The client did not ask for this variant.
                         None => Ok(Value::Union(0, Box::new(Value::Null))),
                     }
                 }
-                _ => self.fail("resolver returned a value of the wrong shape"),
+                _ => self.fail(Some(path), "resolver returned a value of the wrong shape"),
             }
         })
     }

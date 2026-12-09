@@ -7,10 +7,11 @@ edition.workspace = true
 [features]
 default = ["client", "server"]
 client = ["dep:wireql-client"]
-server = ["dep:wireql-server"]
+server = ["dep:wireql-server", "dep:wireql-loader"]
 
 [dependencies]
 wireql-core.workspace = true
 wireql-client = { workspace = true, optional = true }
 wireql-macros.workspace = true
 wireql-server = { workspace = true, optional = true }
+wireql-loader = { workspace = true, optional = true }

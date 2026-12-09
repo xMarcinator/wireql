@@ -228,3 +228,50 @@ async fn execution_is_send_and_runs_on_other_threads() {
         assert_eq!(reply.data.unwrap().0, "Ada");
     }
 }
+
+// ---------------------------------------------------------------- batching
+
+#[tokio::test]
+async fn nested_lookups_are_batched() {
+    let backend = Backend::sample();
+    // Three users, each asking for posts; three posts, each asking for its author.
+    let op = schema::query(query::users((user::name(), user::posts((post::title(), post::author(user::name()))))));
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap()).await).unwrap();
+    assert_eq!(reply.data[0].1[1], ("Why Rust".to_string(), "Ada".to_string()));
+    assert_eq!(reply.data[1].1[0], ("Kernel notes".to_string(), "Linus".to_string()));
+    assert!(reply.data[2].1.is_empty());
+    // One lookup per level instead of one per row. Authors 1 and 2 are asked for once each.
+    assert_eq!(backend.take_lookups(), [("posts_by_author", 3), ("user_by_id", 2)]);
+}
+
+#[tokio::test]
+async fn long_lists_are_batched_too() {
+    let backend = Backend::large(500);
+    let op = schema::query(query::users((user::id(), user::posts((post::id(), post::author(user::id()))))));
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap()).await).unwrap();
+    assert_eq!(reply.data.len(), 500);
+    assert_eq!(reply.data[499], (500, vec![(999, 500), (1000, 500)]));
+    assert_eq!(backend.take_lookups(), [("posts_by_author", 500), ("user_by_id", 500)]);
+}
+
+#[tokio::test]
+async fn separate_branches_share_a_batch() {
+    let backend = Backend::sample();
+    // Two different root fields both need posts by author.
+    let op = schema::query((query::user(1, user::posts(post::id())), query::user(2, user::posts(post::id()))));
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap()).await).unwrap();
+    assert_eq!(reply.data, (Some(vec![1, 2]), Some(vec![3])));
+    assert_eq!(backend.take_lookups(), [("posts_by_author", 2)]);
+}
+
+#[tokio::test]
+async fn mutation_root_fields_run_in_order() {
+    let backend = Backend::sample();
+    let op = schema::mutation((
+        mutation::create_post(1, "first", post::id()),
+        mutation::create_post(1, "second", post::id()),
+        mutation::create_post(1, "third", post::id()),
+    ));
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap()).await).unwrap();
+    assert_eq!(reply.data, (4, 5, 6));
+}

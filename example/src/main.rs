@@ -63,5 +63,14 @@ async fn main() -> Result<(), wireql::Error> {
             search_result::Out::Unknown => println!("hit: something newer than this client"),
         }
     }
+
+    // Batching: the posts of every user, and the author of every post, are
+    // one lookup each instead of one per row.
+    backend.take_lookups();
+    let op = schema::query(query::users((user::name(), user::posts((post::title(), post::author(user::name()))))));
+    let response = server::execute(&backend, &op.encode()?).await;
+    op.decode(&response)?;
+    println!("\nnested query    : {}", op.to_text()?);
+    println!("batched lookups : {:?}", backend.take_lookups());
     Ok(())
 }
