@@ -1,0 +1,12 @@
+[package]
+name = "wireql-example"
+description = "A small blog API showing wireql end to end"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+wireql.workspace = true
+
+[build-dependencies]
+wireql-codegen.workspace = true

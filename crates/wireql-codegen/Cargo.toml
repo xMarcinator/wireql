@@ -1,0 +1,8 @@
+[package]
+name = "wireql-codegen"
+description = "Generates typed Rust client and server code from a wireql schema"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+wireql-schema.workspace = true

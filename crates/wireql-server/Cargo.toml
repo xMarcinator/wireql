@@ -1,0 +1,8 @@
+[package]
+name = "wireql-server"
+description = "Request executor for wireql"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+wireql-core.workspace = true

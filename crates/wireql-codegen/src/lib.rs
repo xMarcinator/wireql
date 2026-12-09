@@ -1,0 +1,641 @@
+//! Generates typed Rust code from a wireql schema.
+//!
+//! Use it from a build script:
+//!
+//! ```ignore
+//! fn main() {
+//!     wireql_codegen::compile("schema.wql").unwrap();
+//! }
+//! ```
+//!
+//! The generated code refers to the `wireql` crate, which must be a
+//! dependency of the crate that includes it.
+//!
+//! What is generated, for a schema with `struct User`, `enum Role` and
+//! `union SearchResult`:
+//!
+//! * `schema()` – the parsed schema, embedded in the binary.
+//! * `enum Role` – a Rust enum with an `Unknown(u32)` variant for forward compatibility.
+//! * Client: `mod user` with one selector function per field (`user::name()`),
+//!   `mod search_result` with `on(..)`, and `query(..)` / `mutation(..)`.
+//! * Server: `mod server` with a `Resolvers` trait (one method per field)
+//!   and `server::execute`.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use wireql_schema::{Error, Field, Kind, Result, Scalar, Schema, Struct, Type, MUTATION_ROOT, QUERY_ROOT};
+
+/// Code generation options.
+#[derive(Debug, Clone)]
+pub struct Config {
+    client: bool,
+    server: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { client: true, server: true }
+    }
+}
+
+impl Config {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Generate typed selectors (needs the `client` feature of `wireql`).
+    pub fn client(mut self, on: bool) -> Self {
+        self.client = on;
+        self
+    }
+
+    /// Generate the `Resolvers` trait (needs the `server` feature of `wireql`).
+    pub fn server(mut self, on: bool) -> Self {
+        self.server = on;
+        self
+    }
+
+    /// Generate Rust source from schema text.
+    pub fn generate(&self, src: &str) -> Result<String> {
+        let schema = Schema::parse(src)?;
+        let mut o = String::new();
+        gen_common(&mut o, &schema, src);
+        if self.client {
+            gen_client(&mut o, &schema);
+        }
+        if self.server {
+            gen_server(&mut o, &schema);
+        }
+        Ok(o)
+    }
+
+    /// For build scripts: read `path`, generate code and write it to
+    /// `$OUT_DIR/<file stem>.wireql.rs`, where `wireql::include_schema!` finds it.
+    pub fn compile(&self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path.as_ref();
+        let io = |what: &str, e: std::io::Error| Error(format!("{what} {}: {e}", path.display()));
+        println!("cargo:rerun-if-changed={}", path.display());
+        let src = std::fs::read_to_string(path).map_err(|e| io("cannot read", e))?;
+        let code = self.generate(&src).map_err(|e| Error(format!("{}: {e}", path.display())))?;
+        let out_dir = std::env::var_os("OUT_DIR").ok_or_else(|| Error::new("OUT_DIR is not set; call this from build.rs"))?;
+        let stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| Error::new("schema path has no file name"))?;
+        let out = Path::new(&out_dir).join(format!("{stem}.wireql.rs"));
+        std::fs::write(&out, code).map_err(|e| io("cannot write output for", e))
+    }
+}
+
+/// Generate client and server code from schema text.
+pub fn generate(src: &str) -> Result<String> {
+    Config::new().generate(src)
+}
+
+/// Generate client and server code from a schema file. See [`Config::compile`].
+pub fn compile(path: impl AsRef<Path>) -> Result<()> {
+    Config::new().compile(path)
+}
+
+// ---------------------------------------------------------------- names
+
+/// `createPost` / `SearchResult` -> `create_post` / `search_result`.
+fn snake(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if c.is_ascii_uppercase() && prev_lower {
+            out.push('_');
+        }
+        prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+/// `createPost` / `created_at` -> `CreatePost` / `CreatedAt`.
+fn pascal(name: &str) -> String {
+    name.split('_')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let mut cs = p.chars();
+            let first = cs.next().unwrap().to_ascii_uppercase();
+            format!("{first}{}", cs.as_str())
+        })
+        .collect()
+}
+
+/// Make a name usable as a Rust identifier.
+fn ident(name: &str) -> String {
+    const KEYWORDS: &[&str] = &[
+        "as", "break", "const", "continue", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl",
+        "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "trait",
+        "true", "type", "unsafe", "use", "where", "while", "async", "await", "abstract", "become", "box", "do",
+        "final", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield", "gen",
+    ];
+    match name {
+        "self" | "Self" | "super" | "crate" | "_" => format!("{name}_"),
+        n if KEYWORDS.contains(&n) => format!("r#{n}"),
+        n => n.to_string(),
+    }
+}
+
+fn module(name: &str) -> String {
+    ident(&snake(name))
+}
+
+// ---------------------------------------------------------------- types
+
+fn scalar(s: Scalar) -> &'static str {
+    match s {
+        Scalar::Bool => "bool",
+        Scalar::I32 => "i32",
+        Scalar::I64 => "i64",
+        Scalar::U32 => "u32",
+        Scalar::U64 => "u64",
+        Scalar::F32 => "f32",
+        Scalar::F64 => "f64",
+        Scalar::String => "::std::string::String",
+        Scalar::Bytes => "::std::vec::Vec<u8>",
+    }
+}
+
+/// The Rust type for a schema type, as seen from a module one level below
+/// the generated root. `composite` renders struct and union kinds.
+fn rust_type(s: &Schema, ty: &Type, composite: &dyn Fn(&Kind) -> String) -> String {
+    let inner = match &ty.kind {
+        Kind::Scalar(sc) => scalar(*sc).to_string(),
+        Kind::Enum(e) => format!("super::{}", s.enums[*e].name),
+        Kind::List(item) => format!("::std::vec::Vec<{}>", rust_type(s, item, composite)),
+        kind => composite(kind),
+    };
+    if ty.nullable {
+        format!("::std::option::Option<{inner}>")
+    } else {
+        inner
+    }
+}
+
+fn leaf_type(s: &Schema, ty: &Type) -> String {
+    rust_type(s, ty, &|_| unreachable!("leaf types contain no struct or union"))
+}
+
+/// The type as written in the schema language, for doc comments.
+fn schema_type(s: &Schema, ty: &Type) -> String {
+    let inner = match &ty.kind {
+        Kind::Scalar(sc) => format!("{sc:?}").to_lowercase(),
+        Kind::Enum(e) => s.enums[*e].name.clone(),
+        Kind::Struct(i) => s.structs[*i].name.clone(),
+        Kind::Union(u) => s.unions[*u].name.clone(),
+        Kind::List(item) => format!("[{}]", schema_type(s, item)),
+    };
+    if ty.nullable {
+        format!("{inner}?")
+    } else {
+        inner
+    }
+}
+
+fn is_plain_string(ty: &Type) -> bool {
+    !ty.nullable && ty.kind == Kind::Scalar(Scalar::String)
+}
+
+// ---------------------------------------------------------------- common
+
+const ALLOW: &str = "#[allow(dead_code, unused_variables, unused_mut, non_camel_case_types, non_snake_case, clippy::all)]";
+
+fn gen_common(o: &mut String, s: &Schema, src: &str) {
+    let _ = writeln!(o, "// @generated by wireql-codegen. Do not edit.\n");
+    let _ = writeln!(o, "/// The schema source this code was generated from.");
+    let _ = writeln!(o, "pub const SCHEMA_SOURCE: &str = {src:?};\n");
+    let _ = writeln!(
+        o,
+        "/// The parsed schema.
+pub fn schema() -> &'static wireql::Schema {{
+    static SCHEMA: ::std::sync::OnceLock<wireql::Schema> = ::std::sync::OnceLock::new();
+    SCHEMA.get_or_init(|| wireql::Schema::parse(SCHEMA_SOURCE).expect(\"generated schema is valid\"))
+}}\n"
+    );
+
+    for e in &s.enums {
+        let name = &e.name;
+        let _ = writeln!(o, "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum {name} {{");
+        for (_, v) in &e.values {
+            let _ = writeln!(o, "    {},", pascal(v));
+        }
+        let _ = writeln!(o, "    /// A value added to the schema after this code was generated.\n    Unknown(u32),\n}}\n");
+
+        let _ = writeln!(o, "impl wireql::ToValue for {name} {{\n    fn to_value(&self) -> wireql::Value {{\n        wireql::Value::Enum(match self {{");
+        for (id, v) in &e.values {
+            let _ = writeln!(o, "            {name}::{} => {id},", pascal(v));
+        }
+        let _ = writeln!(o, "            {name}::Unknown(id) => *id,\n        }})\n    }}\n}}\n");
+
+        let _ = writeln!(
+            o,
+            "impl wireql::FromValue for {name} {{\n    fn from_value(v: wireql::Value) -> ::std::result::Result<Self, wireql::Error> {{\n        match v {{"
+        );
+        for (id, v) in &e.values {
+            let _ = writeln!(o, "            wireql::Value::Enum({id}) => ::std::result::Result::Ok({name}::{}),", pascal(v));
+        }
+        let _ = writeln!(
+            o,
+            "            wireql::Value::Enum(id) => ::std::result::Result::Ok({name}::Unknown(id)),
+            other => ::std::result::Result::Err(wireql::Error(format!(\"expected enum {name}, found {{other:?}}\"))),
+        }}
+    }}
+}}\n"
+        );
+    }
+}
+
+// ---------------------------------------------------------------- client
+
+fn gen_client(o: &mut String, s: &Schema) {
+    // Marker types: they only exist to tie selectors to the right struct.
+    for def in &s.structs {
+        let _ = writeln!(o, "/// Marker for schema struct `{0}`. Select its fields with [`{1}`].\npub enum {0} {{}}", def.name, module(&def.name));
+    }
+    for def in &s.unions {
+        let _ = writeln!(o, "/// Marker for schema union `{0}`. Select its variants with [`{1}::on`].\npub enum {0} {{}}", def.name, module(&def.name));
+    }
+    o.push('\n');
+
+    for (root, name, op) in [(s.query, "query", "Query"), (s.mutation, "mutation", "Mutation")] {
+        if root.is_none() {
+            continue;
+        }
+        let marker = if op == "Query" { QUERY_ROOT } else { MUTATION_ROOT };
+        let _ = writeln!(
+            o,
+            "/// Build a typed {name} from a selection of [`{name}`] fields.
+pub fn {name}<S: wireql::FieldSet<{marker}>>(selection: S) -> wireql::Operation<{marker}, S> {{
+    wireql::Operation::new(schema(), wireql::Op::{op}, selection)
+}}\n"
+        );
+    }
+
+    for def in &s.structs {
+        let _ = writeln!(o, "/// Field selectors for `{}`.\n{ALLOW}\npub mod {} {{", def.name, module(&def.name));
+        for f in &def.fields {
+            gen_client_field(o, s, def, f);
+        }
+        let _ = writeln!(o, "}}\n");
+    }
+
+    for u in &s.unions {
+        let n = u.variants.len();
+        let names: Vec<&str> = u.variants.iter().map(|(_, st)| s.structs[*st].name.as_str()).collect();
+        let tys: Vec<String> = (0..n).map(|i| format!("T{i}")).collect();
+        let bounds: Vec<String> = (0..n).map(|i| format!("T{i}: wireql::FieldSet<super::{}>", names[i])).collect();
+        let (tys, bounds) = (tys.join(", "), bounds.join(", "));
+
+        let _ = writeln!(o, "/// Variant selection for union `{}`.\n{ALLOW}\npub mod {} {{", u.name, module(&u.name));
+        let _ = writeln!(o, "    /// A decoded `{}` value.\n    #[derive(Debug, Clone, PartialEq)]\n    pub enum Out<{tys}> {{", u.name);
+        for (i, name) in names.iter().enumerate() {
+            let _ = writeln!(o, "        {name}(T{i}),");
+        }
+        let _ = writeln!(o, "        /// A variant added to the schema after this code was generated.\n        Unknown,\n    }}\n");
+
+        let _ = writeln!(o, "    pub struct On<{tys}> {{");
+        for i in 0..n {
+            let _ = writeln!(o, "        s{i}: T{i},");
+        }
+        let _ = writeln!(o, "    }}\n");
+
+        let params: Vec<String> = (0..n).map(|i| format!("{}: T{i}", module(names[i]))).collect();
+        let inits: Vec<String> = (0..n).map(|i| format!("s{i}: {}", module(names[i]))).collect();
+        let _ = writeln!(
+            o,
+            "    /// Select fields per variant. Pass `()` for a variant you only want to recognise.
+    pub fn on<{bounds}>({}) -> On<{tys}> {{
+        On {{ {} }}
+    }}\n",
+            params.join(", "),
+            inits.join(", ")
+        );
+
+        let outs: Vec<String> = (0..n).map(|i| format!("<T{i} as wireql::FieldSet<super::{}>>::Out", names[i])).collect();
+        let _ = writeln!(o, "    impl<{bounds}> wireql::UnionSelect<super::{}> for On<{tys}> {{", u.name);
+        let _ = writeln!(o, "        type Out = Out<{}>;\n", outs.join(", "));
+        let _ = writeln!(o, "        fn sub(&self) -> wireql::Sub {{\n            wireql::Sub::Union(::std::vec![");
+        for (i, (vid, _)) in u.variants.iter().enumerate() {
+            let _ = writeln!(o, "                ({vid}, wireql::collect::<super::{}, _>(&self.s{i})),", names[i]);
+        }
+        let _ = writeln!(o, "            ])\n        }}\n");
+        let _ = writeln!(
+            o,
+            "        fn read(&self, v: wireql::Value) -> ::std::result::Result<Self::Out, wireql::Error> {{
+            let (id, inner) = wireql::into_union(v)?;
+            ::std::result::Result::Ok(match id {{"
+        );
+        for (i, (vid, _)) in u.variants.iter().enumerate() {
+            let _ = writeln!(o, "                {vid} => Out::{0}(wireql::read_object::<super::{0}, _>(&self.s{i}, inner)?),", names[i]);
+        }
+        let _ = writeln!(o, "                _ => Out::Unknown,\n            }})\n        }}\n    }}\n}}\n");
+    }
+}
+
+/// The expression that decodes a composite (struct- or union-based) value `v`.
+fn client_read(s: &Schema, ty: &Type) -> String {
+    let inner = match &ty.kind {
+        Kind::List(item) => format!(
+            "wireql::into_list(v)?.into_iter().map(|v| -> ::std::result::Result<_, wireql::Error> {{ ::std::result::Result::Ok({}) }}).collect::<::std::result::Result<::std::vec::Vec<_>, wireql::Error>>()?",
+            client_read(s, item)
+        ),
+        Kind::Struct(i) => format!("wireql::read_object::<super::{}, _>(&self.sel, v)?", s.structs[*i].name),
+        Kind::Union(u) => format!("wireql::UnionSelect::<super::{}>::read(&self.sel, v)?", s.unions[*u].name),
+        _ => unreachable!("composite types end in a struct or union"),
+    };
+    if ty.nullable {
+        format!("match v {{ wireql::Value::Null => ::std::option::Option::None, v => ::std::option::Option::Some({inner}) }}")
+    } else {
+        inner
+    }
+}
+
+fn gen_client_field(o: &mut String, s: &Schema, def: &Struct, f: &Field) {
+    let fn_name = module(&f.name);
+    let ty_name = pascal(&f.name);
+    let on = &def.name;
+
+    // For struct and union fields: the trait the nested selection must implement.
+    let bound = match f.ty.base() {
+        Kind::Struct(i) => Some(format!("wireql::FieldSet<super::{}>", s.structs[*i].name)),
+        Kind::Union(u) => Some(format!("wireql::UnionSelect<super::{}>", s.unions[*u].name)),
+        _ => None,
+    };
+    let (generics, bounded, sel_field, sel_param, sel_init) = match &bound {
+        Some(b) => ("<S>", format!("<S: {b}>"), "sel: S, ", "sel: S", "sel, "),
+        None => ("", String::new(), "", "", ""),
+    };
+
+    let mut doc = format!("`{on}.{}`: `{}`", f.name, schema_type(s, &f.ty));
+    let optional: Vec<_> = f.args.iter().filter(|a| !a.is_required()).collect();
+    if !optional.is_empty() {
+        let names: Vec<String> = optional.iter().map(|a| format!("`.{}(..)`", module(&a.name))).collect();
+        let _ = write!(doc, "\n    ///\n    /// Optional arguments: {}.", names.join(", "));
+    }
+
+    let _ = writeln!(o, "    /// Selector for {doc}\n    pub struct {ty_name}{generics} {{ args: ::std::vec::Vec<(u32, wireql::Value)>, {sel_field}}}\n");
+
+    // Constructor: required arguments, then the nested selection.
+    let mut params = Vec::new();
+    let mut inits = Vec::new();
+    for a in f.args.iter().filter(|a| a.is_required()) {
+        let name = module(&a.name);
+        if is_plain_string(&a.ty) {
+            params.push(format!("{name}: impl ::std::convert::Into<::std::string::String>"));
+            inits.push(format!("({}, wireql::ToValue::to_value(&::std::convert::Into::<::std::string::String>::into({name})))", a.id));
+        } else {
+            params.push(format!("{name}: {}", leaf_type(s, &a.ty)));
+            inits.push(format!("({}, wireql::ToValue::to_value(&{name}))", a.id));
+        }
+    }
+    if !sel_param.is_empty() {
+        params.push(sel_param.to_string());
+    }
+    let _ = writeln!(
+        o,
+        "    /// Select {doc}
+    pub fn {fn_name}{bounded}({}) -> {ty_name}{generics} {{
+        {ty_name} {{ args: ::std::vec![{}], {sel_init}}}
+    }}\n",
+        params.join(", "),
+        inits.join(", ")
+    );
+
+    // Setters for optional arguments.
+    if !optional.is_empty() {
+        let _ = writeln!(o, "    impl{generics} {ty_name}{generics} {{");
+        for a in optional {
+            let name = module(&a.name);
+            let (ty, value) = if is_plain_string(&a.ty) {
+                (
+                    "impl ::std::convert::Into<::std::string::String>".to_string(),
+                    "&::std::convert::Into::<::std::string::String>::into(value)",
+                )
+            } else {
+                (leaf_type(s, &a.ty), "&value")
+            };
+            let _ = writeln!(
+                o,
+                "        /// Argument `{}`: `{}`
+        pub fn {name}(mut self, value: {ty}) -> Self {{
+            wireql::set_arg(&mut self.args, {}, wireql::ToValue::to_value({value}));
+            self
+        }}",
+                a.name,
+                schema_type(s, &a.ty),
+                a.id
+            );
+        }
+        let _ = writeln!(o, "    }}\n");
+    }
+
+    // FieldSet impl.
+    let (out_ty, sub, read) = match (&bound, f.ty.base()) {
+        (Some(b), Kind::Struct(i)) => (
+            rust_type(s, &f.ty, &|_| format!("<S as {b}>::Out")),
+            format!("wireql::Sub::Object(wireql::collect::<super::{}, _>(&self.sel))", s.structs[*i].name),
+            client_read(s, &f.ty),
+        ),
+        (Some(b), Kind::Union(u)) => (
+            rust_type(s, &f.ty, &|_| format!("<S as {b}>::Out")),
+            format!("wireql::UnionSelect::<super::{}>::sub(&self.sel)", s.unions[*u].name),
+            client_read(s, &f.ty),
+        ),
+        _ => {
+            let ty = leaf_type(s, &f.ty);
+            let read = format!("<{ty} as wireql::FromValue>::from_value(v)?");
+            (ty, "wireql::Sub::None".to_string(), read)
+        }
+    };
+    let _ = writeln!(
+        o,
+        "    impl{bounded} wireql::FieldSet<super::{on}> for {ty_name}{generics} {{
+        type Out = {out_ty};
+
+        fn push(&self, out: &mut ::std::vec::Vec<wireql::FieldSel>) {{
+            out.push(wireql::FieldSel {{ id: {}, args: self.args.clone(), sub: {sub} }});
+        }}
+
+        fn extract(&self, it: &mut ::std::vec::IntoIter<wireql::Value>) -> ::std::result::Result<Self::Out, wireql::Error> {{
+            let v = wireql::next(it)?;
+            ::std::result::Result::Ok({read})
+        }}
+    }}\n",
+        f.id
+    );
+}
+
+// ---------------------------------------------------------------- server
+
+/// Rust type of a field on the server. `me` is `Self` inside the trait and
+/// `R` inside the adapter.
+fn server_type(s: &Schema, ty: &Type, me: &str) -> String {
+    rust_type(s, ty, &|kind| match kind {
+        Kind::Struct(i) => format!("{me}::{}", s.structs[*i].name),
+        Kind::Union(u) => format!("{}<{me}>", s.unions[*u].name),
+        _ => unreachable!(),
+    })
+}
+
+/// The expression that turns a resolver's return value `e` into `wireql::Out`.
+fn server_out(s: &Schema, ty: &Type, e: &str) -> String {
+    if ty.is_leaf() {
+        return format!("wireql::Out::Value(wireql::ToValue::to_value(&{e}))");
+    }
+    let inner = |e: &str| match &ty.kind {
+        Kind::List(item) => format!("wireql::Out::List({e}.into_iter().map(|x| {}).collect())", server_out(s, item, "x")),
+        Kind::Struct(_) => format!("wireql::Out::Object(::std::boxed::Box::new({e}))"),
+        Kind::Union(u) => format!("{}::<R>::into_out({e})", s.unions[*u].name),
+        _ => unreachable!(),
+    };
+    if ty.nullable {
+        format!(
+            "match {e} {{ ::std::option::Option::Some(x) => {}, ::std::option::Option::None => wireql::Out::Null }}",
+            inner("x")
+        )
+    } else {
+        inner(e)
+    }
+}
+
+fn method_name(def: &Struct, f: &Field) -> String {
+    format!("{}_{}", snake(&def.name), snake(&f.name))
+}
+
+fn gen_server(o: &mut String, s: &Schema) {
+    let _ = writeln!(o, "/// Server side: implement [`server::Resolvers`] and call [`server::execute`].\n{ALLOW}\npub mod server {{");
+    const RESULT: &str = "::std::result::Result";
+    const STRING: &str = "::std::string::String";
+
+    // The trait: one associated type per struct, one method per field.
+    let _ = writeln!(
+        o,
+        "    /// One method per schema field. Each struct is backed by a type of your
+    /// choice; a field's method receives that value as `parent`.
+    pub trait Resolvers: ::std::marker::Sized {{"
+    );
+    for (i, def) in s.structs.iter().enumerate() {
+        if !s.is_root(i) {
+            let _ = writeln!(o, "        /// The value behind schema struct `{0}`.\n        type {0}: 'static;", def.name);
+        }
+    }
+    for (i, def) in s.structs.iter().enumerate() {
+        for f in &def.fields {
+            let mut params = vec!["&self".to_string()];
+            if !s.is_root(i) {
+                params.push(format!("parent: &Self::{}", def.name));
+            }
+            for a in &f.args {
+                let name = match module(&a.name) {
+                    n if n == "parent" => "parent_".to_string(),
+                    n => n,
+                };
+                params.push(format!("{name}: {}", leaf_type(s, &a.ty)));
+            }
+            let _ = writeln!(
+                o,
+                "\n        /// `{}.{}`: `{}`\n        fn {}({}) -> {RESULT}<{}, {STRING}>;",
+                def.name,
+                f.name,
+                schema_type(s, &f.ty),
+                method_name(def, f),
+                params.join(", "),
+                server_type(s, &f.ty, "Self")
+            );
+        }
+    }
+    let _ = writeln!(o, "    }}\n");
+
+    // Union values.
+    for u in &s.unions {
+        let _ = writeln!(o, "    /// A value of schema union `{0}`.\n    pub enum {0}<R: Resolvers> {{", u.name);
+        for (_, st) in &u.variants {
+            let _ = writeln!(o, "        {0}(R::{0}),", s.structs[*st].name);
+        }
+        let _ = writeln!(o, "    }}\n\n    impl<R: Resolvers> {}<R> {{\n        fn into_out(self) -> wireql::Out {{\n            match self {{", u.name);
+        for (vid, st) in &u.variants {
+            let _ = writeln!(o, "                Self::{}(x) => wireql::Out::Union({vid}, ::std::boxed::Box::new(x)),", s.structs[*st].name);
+        }
+        let _ = writeln!(o, "            }}\n        }}\n    }}\n");
+    }
+
+    // Entry point and the adapter from the typed trait to the dynamic executor.
+    let _ = writeln!(
+        o,
+        "    /// Decode a request, resolve it and encode the response.
+    pub fn execute<R: Resolvers>(resolvers: &R, request: &[u8]) -> ::std::vec::Vec<u8> {{
+        wireql::execute(super::schema(), &Adapter(resolvers), request)
+    }}
+
+    struct Adapter<'a, R>(&'a R);
+
+    impl<'a, R: Resolvers> wireql::Resolver for Adapter<'a, R> {{
+        fn resolve(
+            &self,
+            struct_index: usize,
+            field_id: u32,
+            parent: &dyn ::std::any::Any,
+            args: ::std::vec::Vec<wireql::Value>,
+        ) -> {RESULT}<wireql::Out, {STRING}> {{
+            let mut args = args.into_iter();
+            match (struct_index, field_id) {{"
+    );
+    for (i, def) in s.structs.iter().enumerate() {
+        for f in &def.fields {
+            let _ = writeln!(o, "                ({i}, {}) => {{", f.id);
+            let mut call = Vec::new();
+            if !s.is_root(i) {
+                let _ = writeln!(
+                    o,
+                    "                    let parent = parent.downcast_ref::<R::{}>().expect(\"wireql: parent value has the wrong type\");",
+                    def.name
+                );
+                call.push("parent".to_string());
+            }
+            for (n, a) in f.args.iter().enumerate() {
+                let _ = writeln!(
+                    o,
+                    "                    let a{n} = <{} as wireql::FromValue>::from_value(args.next().expect(\"wireql: missing argument\")).map_err(|e| e.to_string())?;",
+                    leaf_type(s, &a.ty)
+                );
+                call.push(format!("a{n}"));
+            }
+            let _ = writeln!(o, "                    let value = self.0.{}({})?;", method_name(def, f), call.join(", "));
+            let _ = writeln!(o, "                    {RESULT}::Ok({})", server_out(s, &f.ty, "value"));
+            let _ = writeln!(o, "                }}");
+        }
+    }
+    let _ = writeln!(
+        o,
+        "                _ => {RESULT}::Err(format!(\"no resolver for struct {{struct_index}} field {{field_id}}\")),
+            }}
+        }}
+    }}
+}}"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        assert_eq!(snake("createPost"), "create_post");
+        assert_eq!(snake("SearchResult"), "search_result");
+        assert_eq!(pascal("createPost"), "CreatePost");
+        assert_eq!(pascal("created_at"), "CreatedAt");
+        assert_eq!(ident("type"), "r#type");
+        assert_eq!(ident("self"), "self_");
+    }
+
+    #[test]
+    fn generates_something() {
+        let code = generate("struct A { 1: x u32 } query { 1: a A }").unwrap();
+        assert!(code.contains("pub mod a {"));
+        assert!(code.contains("fn query_a(&self)"));
+        assert!(Config::new().server(false).generate("query { 1: x u32 }").unwrap().find("pub mod server").is_none());
+    }
+}

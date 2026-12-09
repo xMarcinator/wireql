@@ -1,0 +1,137 @@
+use wireql::{FieldSet, Request};
+use wireql_example::schema::{self, mutation, post, query, search_result, server, user, Role};
+use wireql_example::Backend;
+
+#[test]
+fn nested_selection_round_trip() {
+    let backend = Backend::sample();
+    let op = schema::query(query::user(
+        1,
+        (user::id(), user::name(), user::email(), user::role(), user::posts((post::title(), post::tags())).first(1)),
+    ));
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap())).unwrap();
+    assert!(reply.errors.is_empty());
+    let (id, name, email, role, posts) = reply.data.expect("user 1 exists");
+    assert_eq!(id, 1);
+    assert_eq!(name, "Ada");
+    assert_eq!(email.as_deref(), Some("ada@example.com"));
+    assert_eq!(role, Role::Admin);
+    assert_eq!(posts, vec![("Binary formats".to_string(), vec!["wire".to_string(), "rust".to_string()])]);
+}
+
+#[test]
+fn default_argument_and_missing_user() {
+    let backend = Backend::sample();
+    // `first` defaults to 10 on the server, so both of Ada's posts come back.
+    let op = schema::query((query::user(1, user::posts(post::id())), query::user(99, user::name())));
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap())).unwrap();
+    assert_eq!(reply.data, (Some(vec![1, 2]), None));
+}
+
+#[test]
+fn request_is_small() {
+    let op = schema::query(query::user(1, (user::name(), user::posts(post::title()).first(5))));
+    let bytes = op.encode().unwrap();
+    // version, op, 1 field, field 1, 1 arg, arg 1, value 1,
+    // 2 fields, field 2, field 5, 1 arg, arg 1, value 5, 1 field, field 2
+    assert_eq!(bytes, [1, 0, 1, 1, 1, 1, 1, 2, 2, 5, 1, 1, 5, 1, 2]);
+    assert_eq!(op.to_text().unwrap(), "query { user(id: 1) { name posts(first: 5) { title } } }");
+}
+
+#[test]
+fn response_has_no_field_tags() {
+    let backend = Backend::sample();
+    let op = schema::query(query::user(2, (user::id(), user::name())));
+    let bytes = server::execute(&backend, &op.encode().unwrap());
+    // status ok, root bitmap (user present), id 2, "Linus", 0 errors
+    assert_eq!(bytes, [0, 0, 2, 5, b'L', b'i', b'n', b'u', b's', 0]);
+}
+
+#[test]
+fn union_selection() {
+    let backend = Backend::sample();
+    let op = schema::query(query::search("rust", search_result::on(user::name(), post::title())));
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap())).unwrap();
+    assert_eq!(
+        reply.data,
+        vec![
+            search_result::Out::User("Rust Fan".to_string()),
+            search_result::Out::Post("Why Rust".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn unselected_union_variant_is_unknown() {
+    let backend = Backend::sample();
+    // Build the request by hand to leave the Post variant out entirely.
+    let mut request = schema::query(query::search("rust", search_result::on(user::name(), ()))).request();
+    let wireql::Sub::Union(variants) = &mut request.selection[0].sub else { panic!() };
+    variants.retain(|(id, _)| *id == 1);
+    let bytes = server::execute(&backend, &request.encode(schema::schema()).unwrap());
+    let response = wireql::Response::decode(schema::schema(), &request, &bytes).unwrap();
+    let Some(wireql::Value::Object(root)) = response.data else { panic!() };
+    let wireql::Value::List(hits) = &root[0] else { panic!() };
+    assert!(matches!(hits[1], wireql::Value::Union(0, _)));
+}
+
+#[test]
+fn field_error_becomes_null_with_an_error() {
+    let backend = Backend::sample();
+    let op = schema::query(query::users((user::name(), user::email())));
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap())).unwrap();
+    assert_eq!(reply.data[2], ("Rust Fan".to_string(), None));
+    assert_eq!(reply.errors.len(), 1);
+    assert_eq!(reply.errors[0].message, "email is private");
+    // root field 0 (users), list item 2, field 1 (email)
+    assert_eq!(reply.errors[0].path, [0, 2, 1]);
+}
+
+#[test]
+fn mutation_and_non_null_failure() {
+    let backend = Backend::sample();
+    let op = schema::mutation(mutation::create_post(2, "Hello", (post::id(), post::body(), post::author(user::name()))));
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap())).unwrap();
+    assert_eq!(reply.data, (4, String::new(), "Linus".to_string()));
+
+    // `createPost` is non-nullable, so a failure fails the whole request.
+    let op = schema::mutation(mutation::create_post(42, "Nope", post::id()).body("text"));
+    let err = op.decode(&server::execute(&backend, &op.encode().unwrap())).unwrap_err();
+    assert!(err.to_string().contains("no user with id 42"), "{err}");
+}
+
+#[test]
+fn map_into_own_struct() {
+    #[derive(Debug, PartialEq)]
+    struct Card {
+        name: String,
+        titles: Vec<String>,
+    }
+    let backend = Backend::sample();
+    let card = (user::name(), user::posts(post::title())).map(|(name, titles)| Card { name, titles });
+    let op = schema::query(query::user(2, card));
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap())).unwrap();
+    assert_eq!(reply.data, Some(Card { name: "Linus".into(), titles: vec!["Kernel notes".into()] }));
+}
+
+#[test]
+fn server_rejects_bad_requests() {
+    let backend = Backend::sample();
+    let schema = schema::schema();
+    let good = schema::query(query::user(1, user::name()));
+    let bad: [&[u8]; 6] = [
+        &[],                        // empty
+        &[9, 0, 1, 2],              // wrong version
+        &[1, 0, 1, 77],             // unknown field id
+        &[1, 0, 1, 1, 0, 1, 2],     // missing required argument
+        &[1, 0, 1, 1, 1, 1, 1, 0],  // empty selection on a struct
+        &[1, 0, 200, 1],            // field count larger than the input
+    ];
+    for bytes in bad {
+        assert!(Request::decode(schema, bytes).is_err(), "should reject {bytes:?}");
+        // The server answers with a failure response instead of panicking.
+        let response = server::execute(&backend, bytes);
+        assert_eq!(response[0], 1);
+        assert!(good.decode(&response).is_err());
+    }
+}

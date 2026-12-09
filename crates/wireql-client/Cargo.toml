@@ -1,0 +1,8 @@
+[package]
+name = "wireql-client"
+description = "Type-safe request building and response decoding for wireql"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+wireql-core.workspace = true

@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/wireql-schema",
+    "crates/wireql-core",
+    "crates/wireql-client",
+    "crates/wireql-server",
+    "crates/wireql-codegen",
+    "crates/wireql",
+    "example",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+wireql-schema = { path = "crates/wireql-schema" }
+wireql-core = { path = "crates/wireql-core" }
+wireql-client = { path = "crates/wireql-client" }
+wireql-server = { path = "crates/wireql-server" }
+wireql-codegen = { path = "crates/wireql-codegen" }
+wireql = { path = "crates/wireql" }

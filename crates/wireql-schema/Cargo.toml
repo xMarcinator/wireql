@@ -1,0 +1,5 @@
+[package]
+name = "wireql-schema"
+description = "Schema model and parser for the wireql schema language"
+version.workspace = true
+edition.workspace = true

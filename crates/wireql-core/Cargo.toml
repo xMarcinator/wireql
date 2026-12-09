@@ -1,0 +1,8 @@
+[package]
+name = "wireql-core"
+description = "Wire format for wireql: values, requests and responses"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+wireql-schema.workspace = true

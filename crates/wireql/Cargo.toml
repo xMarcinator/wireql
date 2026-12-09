@@ -1,0 +1,15 @@
+[package]
+name = "wireql"
+description = "A typed, binary, schema-first request format: GraphQL-style selections, protobuf-style bytes"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["client", "server"]
+client = ["dep:wireql-client"]
+server = ["dep:wireql-server"]
+
+[dependencies]
+wireql-core.workspace = true
+wireql-client = { workspace = true, optional = true }
+wireql-server = { workspace = true, optional = true }
