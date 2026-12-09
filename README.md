@@ -15,7 +15,7 @@ let op = schema::query(query::user(
 ));
 
 let bytes = op.encode()?;                       // 16 bytes
-let response = server::execute(&backend, &bytes);
+let response = server::execute(&backend, &bytes).await;
 let reply = op.decode(&response)?;
 
 // reply.data: Option<(String, Role, Vec<String>)>
@@ -50,7 +50,7 @@ let op = schema::query(query::user(1, UserCard::select()));
 | `example` | A small blog API from a `.wql` file |
 | `example-code-first` | The same API defined in Rust: an `api` package and an `app` using it |
 
-Only `wireql-macros` has external dependencies (`syn`, `quote`, `proc-macro2`).
+Only `wireql-macros` has external dependencies (`syn`, `quote`, `proc-macro2`). The examples also use `tokio`.
 
 ## Defining a schema
 
@@ -228,24 +228,26 @@ struct Profile {
 ## Server API
 
 The generator emits a `server::Resolvers` trait with one associated type per
-struct (the value that backs it) and one method per field:
+struct (the value that backs it) and one async method per field:
 
 ```rust
 impl Resolvers for Backend {
     type User = UserRow;
     type Post = PostRow;
 
-    fn user_name(&self, parent: &UserRow) -> Result<String, String> { .. }
-    fn user_posts(&self, parent: &UserRow, first: u32) -> Result<Vec<PostRow>, String> { .. }
-    fn query_user(&self, id: u64) -> Result<Option<UserRow>, String> { .. }
+    async fn user_name(&self, parent: &UserRow) -> Result<String, String> { .. }
+    async fn user_posts(&self, parent: &UserRow, first: u32) -> Result<Vec<PostRow>, String> { .. }
+    async fn query_user(&self, id: u64) -> Result<Option<UserRow>, String> { .. }
 }
 
-let response: Vec<u8> = server::execute(&backend, &request_bytes);
+let response: Vec<u8> = server::execute(&backend, &request_bytes).await;
 ```
 
-Defaults are applied before a method is called. A method that returns `Err`
-makes its field null and adds an entry to the response's error list; if the
-field is non-nullable, the failure moves up to the nearest nullable parent.
+- Execution does not depend on a runtime; use tokio or any other.
+- All futures are `Send`, so `execute` can run inside `tokio::spawn` or an axum handler. In return, the resolver type and the values behind structs must be `Send + Sync`.
+- Defaults are applied before a method is called.
+- A method that returns `Err` makes its field null and adds an entry to the response's error list; if the field is non-nullable, the failure moves up to the nearest nullable parent.
+- Fields are resolved one after another, in selection order.
 
 ## Wire format (version 1)
 
@@ -310,7 +312,7 @@ further space.
 
 ## Not done yet
 
-- Async resolvers and batching (the executor is synchronous and resolves field by field).
+- Concurrent field resolution and batching (fields are awaited one at a time, so a list of N items makes N sequential calls).
 - Struct-typed arguments (input objects).
 - Subscriptions and streamed responses.
 - A parser for the text form of requests (printing exists, for logs).

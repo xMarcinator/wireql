@@ -27,7 +27,8 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
 }
 
-fn main() -> Result<(), wireql::Error> {
+#[tokio::main]
+async fn main() -> Result<(), wireql::Error> {
     let backend = Backend::sample();
 
     // Build a request. Every name below is a generated function, so the
@@ -46,7 +47,7 @@ fn main() -> Result<(), wireql::Error> {
     println!("request on wire : {} bytes: {}", request.len(), hex(&request));
 
     // The server only ever sees bytes.
-    let response = server::execute(&backend, &request);
+    let response = server::execute(&backend, &request).await;
     println!("response on wire: {} bytes: {}", response.len(), hex(&response));
 
     // The decoded type follows from the selection:

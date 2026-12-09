@@ -11,11 +11,11 @@ struct Profile {
     latest: Vec<blog_api::Post>,
 }
 
-#[test]
-fn round_trip_through_the_api_package() {
+#[tokio::test]
+async fn round_trip_through_the_api_package() {
     let backend = Backend::sample();
     let op = blog_api::query((query::user(1, Profile::select()), query::users(User::select())));
-    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap())).unwrap();
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap()).await).unwrap();
     let (profile, users) = reply.data;
     let profile = profile.unwrap();
     assert_eq!(profile.name, "Ada");
@@ -25,21 +25,21 @@ fn round_trip_through_the_api_package() {
     assert_eq!(users[1], User { id: 2, name: "Linus".into(), email: None, role: Role::Member });
 }
 
-#[test]
-fn union_default_argument_and_mutation() {
+#[tokio::test]
+async fn union_default_argument_and_mutation() {
     let backend = Backend::sample();
     let op = blog_api::query(query::search("why", search_result::on((), post::title())));
-    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap())).unwrap();
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap()).await).unwrap();
     assert_eq!(reply.data, vec![search_result::Out::Post("Why Rust".to_string())]);
 
     // `body` falls back to its `#[default("")]`.
     let op = blog_api::mutation(mutation::create_post(1, "New", (post::id(), post::body(), post::author(user::name()))));
-    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap())).unwrap();
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap()).await).unwrap();
     assert_eq!(reply.data, (4, String::new(), "Ada".to_string()));
 }
 
-#[test]
-fn rust_definition_produces_the_expected_schema() {
+#[tokio::test]
+async fn rust_definition_produces_the_expected_schema() {
     let schema = blog_api::schema();
     assert_eq!(schema.structs.len(), 4); // User, Post, Query, Mutation
     assert!(schema.query.is_some() && schema.mutation.is_some());

@@ -627,11 +627,13 @@ fn gen_server(o: &mut String, s: &Schema) {
         o,
         "    /// One method per schema field. Each struct is backed by a type of your
     /// choice; a field's method receives that value as `parent`.
-    pub trait Resolvers: ::std::marker::Sized {{"
+    ///
+    /// Implement the methods as `async fn`. Their futures must be `Send`.
+    pub trait Resolvers: ::std::marker::Sized + ::std::marker::Send + ::std::marker::Sync {{"
     );
     for (i, def) in s.structs.iter().enumerate() {
         if !s.is_root(i) {
-            let _ = writeln!(o, "        /// The value behind schema struct `{0}`.\n        type {0}: 'static;", def.name);
+            let _ = writeln!(o, "        /// The value behind schema struct `{0}`.\n        type {0}: ::std::marker::Send + ::std::marker::Sync + 'static;", def.name);
         }
     }
     for (i, def) in s.structs.iter().enumerate() {
@@ -649,7 +651,7 @@ fn gen_server(o: &mut String, s: &Schema) {
             }
             let _ = writeln!(
                 o,
-                "\n        /// `{}.{}`: `{}`\n        fn {}({}) -> {RESULT}<{}, {STRING}>;",
+                "\n        /// `{}.{}`: `{}`\n        fn {}({}) -> impl ::std::future::Future<Output = {RESULT}<{}, {STRING}>> + ::std::marker::Send;",
                 def.name,
                 f.name,
                 schema_type(s, &f.ty),
@@ -678,20 +680,22 @@ fn gen_server(o: &mut String, s: &Schema) {
     let _ = writeln!(
         o,
         "    /// Decode a request, resolve it and encode the response.
-    pub fn execute<R: Resolvers>(resolvers: &R, request: &[u8]) -> ::std::vec::Vec<u8> {{
-        wireql::execute(super::schema(), &Adapter(resolvers), request)
+    pub async fn execute<R: Resolvers>(resolvers: &R, request: &[u8]) -> ::std::vec::Vec<u8> {{
+        let adapter = Adapter(resolvers);
+        wireql::execute(super::schema(), &adapter, request).await
     }}
 
-    struct Adapter<'a, R>(&'a R);
+    struct Adapter<'r, R>(&'r R);
 
-    impl<'a, R: Resolvers> wireql::Resolver for Adapter<'a, R> {{
-        fn resolve(
-            &self,
+    impl<'r, R: Resolvers> wireql::Resolver for Adapter<'r, R> {{
+        fn resolve<'a>(
+            &'a self,
             struct_index: usize,
             field_id: u32,
-            parent: &dyn ::std::any::Any,
+            parent: &'a (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
             args: ::std::vec::Vec<wireql::Value>,
-        ) -> {RESULT}<wireql::Out, {STRING}> {{
+        ) -> wireql::BoxFuture<'a, {RESULT}<wireql::Out, {STRING}>> {{
+            ::std::boxed::Box::pin(async move {{
             let mut args = args.into_iter();
             match (struct_index, field_id) {{"
     );
@@ -715,7 +719,7 @@ fn gen_server(o: &mut String, s: &Schema) {
                 );
                 call.push(format!("a{n}"));
             }
-            let _ = writeln!(o, "                    let value = self.0.{}({})?;", method_name(def, f), call.join(", "));
+            let _ = writeln!(o, "                    let value = self.0.{}({}).await?;", method_name(def, f), call.join(", "));
             let _ = writeln!(o, "                    {RESULT}::Ok({})", server_out(s, &f.ty, "value"));
             let _ = writeln!(o, "                }}");
         }
@@ -724,6 +728,7 @@ fn gen_server(o: &mut String, s: &Schema) {
         o,
         "                _ => {RESULT}::Err(format!(\"no resolver for struct {{struct_index}} field {{field_id}}\")),
             }}
+            }})
         }}
     }}
 }}"

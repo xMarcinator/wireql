@@ -24,13 +24,14 @@ struct PostLine {
     tags: Vec<String>,
 }
 
-fn main() -> Result<(), wireql::Error> {
+#[tokio::main]
+async fn main() -> Result<(), wireql::Error> {
     let backend = Backend::sample();
 
     // 1. A derived struct.
     let op = blog_api::query(query::user(1, Profile::select()));
     let request = op.encode()?;
-    let response = server::execute(&backend, &request);
+    let response = server::execute(&backend, &request).await;
     println!("{}", op.to_text()?);
     println!("  request {} bytes, response {} bytes", request.len(), response.len());
     if let Some(profile) = op.decode(&response)?.data {
@@ -42,7 +43,7 @@ fn main() -> Result<(), wireql::Error> {
 
     // 2. The whole struct, as defined in the API package.
     let op = blog_api::query(query::users(User::select()));
-    let response = server::execute(&backend, &op.encode()?);
+    let response = server::execute(&backend, &op.encode()?).await;
     println!("\n{}", op.to_text()?);
     for u in op.decode(&response)?.data {
         println!("  {u:?}");
@@ -50,7 +51,7 @@ fn main() -> Result<(), wireql::Error> {
 
     // 3. Hand-picked fields and a union.
     let op = blog_api::query(query::search("rust", search_result::on(user::name(), post::title())));
-    let response = server::execute(&backend, &op.encode()?);
+    let response = server::execute(&backend, &op.encode()?).await;
     println!("\n{}", op.to_text()?);
     for hit in op.decode(&response)?.data {
         match hit {
@@ -62,7 +63,7 @@ fn main() -> Result<(), wireql::Error> {
 
     // 4. A mutation.
     let op = blog_api::mutation(mutation::create_post(2, "Hello", (post::id(), post::author(user::name()))).body("First!"));
-    let response = server::execute(&backend, &op.encode()?);
+    let response = server::execute(&backend, &op.encode()?).await;
     let (id, author) = op.decode(&response)?.data;
     println!("\n{}", op.to_text()?);
     println!("  created post {id} by {author}");

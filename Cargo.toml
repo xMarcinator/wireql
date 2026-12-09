@@ -25,3 +25,6 @@ wireql-server = { path = "crates/wireql-server" }
 wireql-codegen = { path = "crates/wireql-codegen" }
 wireql-macros = { path = "crates/wireql-macros" }
 wireql = { path = "crates/wireql" }
+
+# Only the examples use a runtime; the library crates are runtime-agnostic.
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
