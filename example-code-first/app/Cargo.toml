@@ -1,0 +1,10 @@
+[package]
+name = "blog-app"
+description = "Code-first wireql example: a backend and a client using the blog-api package"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+blog-api = { path = "../api" }
+wireql.workspace = true

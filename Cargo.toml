@@ -6,8 +6,11 @@ members = [
     "crates/wireql-client",
     "crates/wireql-server",
     "crates/wireql-codegen",
+    "crates/wireql-macros",
     "crates/wireql",
     "example",
+    "example-code-first/api",
+    "example-code-first/app",
 ]
 
 [workspace.package]
@@ -20,4 +23,5 @@ wireql-core = { path = "crates/wireql-core" }
 wireql-client = { path = "crates/wireql-client" }
 wireql-server = { path = "crates/wireql-server" }
 wireql-codegen = { path = "crates/wireql-codegen" }
+wireql-macros = { path = "crates/wireql-macros" }
 wireql = { path = "crates/wireql" }

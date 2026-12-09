@@ -24,6 +24,13 @@ pub use wireql_core::*;
 #[cfg(feature = "client")]
 pub use wireql_client::*;
 
+/// Derive [`Select`] for a struct: decode a selection into your own type.
+#[cfg(feature = "client")]
+pub use wireql_macros::Select;
+
+/// Define a schema in Rust instead of a `.wql` file.
+pub use wireql_macros::schema;
+
 #[cfg(feature = "server")]
 pub use wireql_server::*;
 

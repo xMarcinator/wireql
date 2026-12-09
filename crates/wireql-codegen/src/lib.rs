@@ -98,7 +98,8 @@ pub fn compile(path: impl AsRef<Path>) -> Result<()> {
 // ---------------------------------------------------------------- names
 
 /// `createPost` / `SearchResult` -> `create_post` / `search_result`.
-fn snake(name: &str) -> String {
+#[doc(hidden)]
+pub fn snake(name: &str) -> String {
     let mut out = String::new();
     let mut prev_lower = false;
     for c in name.chars() {
@@ -250,9 +251,15 @@ pub fn schema() -> &'static wireql::Schema {{
 // ---------------------------------------------------------------- client
 
 fn gen_client(o: &mut String, s: &Schema) {
-    // Marker types: they only exist to tie selectors to the right struct.
-    for def in &s.structs {
-        let _ = writeln!(o, "/// Marker for schema struct `{0}`. Select its fields with [`{1}`].\npub enum {0} {{}}", def.name, module(&def.name));
+    // Each schema struct becomes a Rust struct holding its plain fields. The
+    // type also ties selectors to the right struct. Roots are bare markers.
+    for (i, def) in s.structs.iter().enumerate() {
+        if s.is_root(i) {
+            let _ = writeln!(o, "/// Marker for the `{}` root. Select its fields with [`{}`].\npub enum {} {{}}\n", snake(&def.name), module(&def.name), def.name);
+        } else {
+            gen_data_struct(o, s, def);
+        }
+        gen_derive_hooks(o, def);
     }
     for def in &s.unions {
         let _ = writeln!(o, "/// Marker for schema union `{0}`. Select its variants with [`{1}::on`].\npub enum {0} {{}}", def.name, module(&def.name));
@@ -332,6 +339,77 @@ pub fn {name}<S: wireql::FieldSet<{marker}>>(selection: S) -> wireql::Operation<
         }
         let _ = writeln!(o, "                _ => Out::Unknown,\n            }})\n        }}\n    }}\n}}\n");
     }
+}
+
+/// A field that can be part of the generated struct: a plain value that
+/// needs no arguments.
+fn is_plain(f: &Field) -> bool {
+    f.ty.is_leaf() && !f.args.iter().any(|a| a.is_required())
+}
+
+/// `pub struct User { .. }` with every plain field, plus `Select` for it.
+fn gen_data_struct(o: &mut String, s: &Schema, def: &Struct) {
+    let name = &def.name;
+    let m = module(name);
+    let plain: Vec<&Field> = def.fields.iter().filter(|f| is_plain(f)).collect();
+    let left_out: Vec<String> = def.fields.iter().filter(|f| !is_plain(f)).map(|f| format!("`{}`", f.name)).collect();
+
+    let _ = writeln!(o, "/// Schema struct `{name}` with all its plain fields.\n///");
+    let _ = writeln!(o, "/// Request it whole with `{name}::select()`, or pick single fields with [`{m}`].");
+    if !left_out.is_empty() {
+        let _ = writeln!(
+            o,
+            "///\n/// Not included, because they are nested or need arguments: {}.\n/// Select those next to it, or in your own `#[derive(Select)]` struct.",
+            left_out.join(", ")
+        );
+    }
+    let _ = writeln!(o, "#[derive(Debug, Clone, PartialEq)]\npub struct {name} {{");
+    for f in &plain {
+        // `leaf_type` renders paths for use inside a module; this is the root.
+        let ty = leaf_type(s, &f.ty).replace("super::", "");
+        let _ = writeln!(o, "    /// `{}`\n    pub {}: {ty},", schema_type(s, &f.ty), module(&f.name));
+    }
+    let _ = writeln!(o, "}}\n");
+
+    if plain.is_empty() {
+        return;
+    }
+    let _ = writeln!(o, "impl wireql::Select<{name}> for {name} {{\n    fn push_fields(out: &mut ::std::vec::Vec<wireql::FieldSel>) {{");
+    for f in &plain {
+        let _ = writeln!(o, "        wireql::FieldSet::<{name}>::push(&{m}::{}(), out);", module(&f.name));
+    }
+    let _ = writeln!(
+        o,
+        "    }}\n\n    fn extract_fields(it: &mut ::std::vec::IntoIter<wireql::Value>) -> ::std::result::Result<Self, wireql::Error> {{\n        ::std::result::Result::Ok({name} {{"
+    );
+    for f in &plain {
+        let field = module(&f.name);
+        let _ = writeln!(o, "            {field}: wireql::FieldSet::<{name}>::extract(&{m}::{field}(), it)?,");
+    }
+    let _ = writeln!(o, "        }})\n    }}\n}}\n");
+}
+
+/// Hidden functions `#[derive(Select)]` calls: `User::__posts::<Vec<MyPost>>()`.
+/// The derive only knows the schema struct's path and the field's name.
+fn gen_derive_hooks(o: &mut String, def: &Struct) {
+    let name = &def.name;
+    let _ = writeln!(o, "{ALLOW}\nimpl {name} {{");
+    for f in &def.fields {
+        let unit = if f.ty.is_leaf() { "" } else { "<()>" };
+        let marker = format!("{}::{}{unit}", module(name), pascal(&f.name));
+        let _ = writeln!(
+            o,
+            "    #[doc(hidden)]
+    pub fn __{}<T>() -> <{marker} as wireql::FieldAs<{name}, T>>::Sel
+    where
+        {marker}: wireql::FieldAs<{name}, T>,
+    {{
+        <{marker} as wireql::FieldAs<{name}, T>>::sel()
+    }}",
+            snake(&f.name)
+        );
+    }
+    let _ = writeln!(o, "}}\n");
 }
 
 /// The expression that decodes a composite (struct- or union-based) value `v`.
@@ -465,6 +543,41 @@ fn gen_client_field(o: &mut String, s: &Schema, def: &Struct, f: &Field) {
     }}\n",
         f.id
     );
+
+    // `FieldAs`: lets `#[derive(Select)]` build this selector from a Rust
+    // type alone. Not possible when arguments are required or for unions.
+    if f.args.iter().any(|a| a.is_required()) {
+        return;
+    }
+    match f.ty.base() {
+        Kind::Struct(i) => {
+            let target = &s.structs[*i].name;
+            let _ = writeln!(
+                o,
+                "    impl<T: wireql::Select<super::{target}>> wireql::FieldAs<super::{on}, {}> for {ty_name}<()> {{
+        type Sel = {ty_name}<wireql::Selected<T>>;
+
+        fn sel() -> Self::Sel {{
+            {ty_name} {{ args: ::std::vec![], sel: <T as wireql::Select<super::{target}>>::select() }}
+        }}
+    }}\n",
+                rust_type(s, &f.ty, &|_| "T".to_string())
+            );
+        }
+        Kind::Union(_) => {}
+        _ => {
+            let _ = writeln!(
+                o,
+                "    impl wireql::FieldAs<super::{on}, {out_ty}> for {ty_name} {{
+        type Sel = {ty_name};
+
+        fn sel() -> Self::Sel {{
+            {ty_name} {{ args: ::std::vec![] }}
+        }}
+    }}\n"
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------- server

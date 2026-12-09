@@ -135,3 +135,73 @@ fn server_rejects_bad_requests() {
         assert!(good.decode(&response).is_err());
     }
 }
+
+// ---------------------------------------------------------------- named structs
+
+#[test]
+fn full_schema_struct() {
+    use wireql::Select;
+    let backend = Backend::sample();
+    // `schema::User` holds every plain field of the schema struct.
+    let op = schema::query(query::user(1, schema::User::select()));
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap())).unwrap();
+    assert_eq!(
+        reply.data,
+        Some(schema::User { id: 1, name: "Ada".into(), email: Some("ada@example.com".into()), role: Role::Admin })
+    );
+    assert_eq!(op.to_text().unwrap(), "query { user(id: 1) { id name email role } }");
+}
+
+#[derive(Debug, PartialEq, wireql::Select)]
+#[wireql(on = schema::Post)]
+struct PostSummary {
+    title: String,
+    tags: Vec<String>,
+    author: schema::User,
+}
+
+#[derive(Debug, PartialEq, wireql::Select)]
+#[wireql(on = schema::User)]
+struct Profile {
+    name: String,
+    email: Option<String>,
+    #[wireql(field = posts, args(first = 1))]
+    latest: Vec<PostSummary>,
+    #[wireql(with = user::posts(post::id()))]
+    post_ids: Vec<u64>,
+}
+
+#[derive(Debug, PartialEq, wireql::Select)]
+#[wireql(on = schema::Query)]
+struct Dashboard {
+    users: Vec<schema::User>,
+    #[wireql(with = query::user(2, Profile::select()))]
+    me: Option<Profile>,
+}
+
+#[test]
+fn derived_structs() {
+    use wireql::Select;
+    let backend = Backend::sample();
+    let op = schema::query(query::user(1, Profile::select()));
+    assert_eq!(
+        op.to_text().unwrap(),
+        "query { user(id: 1) { name email posts(first: 1) { title tags author { id name email role } } posts { id } } }"
+    );
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap())).unwrap();
+    let profile = reply.data.unwrap();
+    assert_eq!(profile.name, "Ada");
+    assert_eq!(profile.post_ids, [1, 2]);
+    assert_eq!(profile.latest.len(), 1);
+    assert_eq!(profile.latest[0].title, "Binary formats");
+    assert_eq!(profile.latest[0].author.name, "Ada");
+
+    // A derived struct on the query root is a whole request.
+    let op = schema::query(Dashboard::select());
+    let reply = op.decode(&server::execute(&backend, &op.encode().unwrap())).unwrap();
+    assert_eq!(reply.data.users.len(), 3);
+    assert_eq!(reply.data.me.unwrap().name, "Linus");
+    // user 3's email is private: null plus an error.
+    assert_eq!(reply.data.users[2].email, None);
+    assert_eq!(reply.errors.len(), 1);
+}

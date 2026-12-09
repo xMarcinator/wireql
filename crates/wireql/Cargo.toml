@@ -12,4 +12,5 @@ server = ["dep:wireql-server"]
 [dependencies]
 wireql-core.workspace = true
 wireql-client = { workspace = true, optional = true }
+wireql-macros.workspace = true
 wireql-server = { workspace = true, optional = true }

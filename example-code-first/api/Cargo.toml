@@ -1,0 +1,9 @@
+[package]
+name = "blog-api"
+description = "Code-first wireql example: the API definition, shared by client and server"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+wireql.workspace = true

@@ -21,6 +21,21 @@ let reply = op.decode(&response)?;
 // reply.data: Option<(String, Role, Vec<String>)>
 ```
 
+Or decode straight into a named struct:
+
+```rust
+#[derive(wireql::Select)]
+#[wireql(on = schema::User)]
+struct UserCard {
+    name: String,
+    email: Option<String>,
+    posts: Vec<schema::Post>,
+}
+
+let op = schema::query(query::user(1, UserCard::select()));
+// reply.data: Option<UserCard>
+```
+
 ## Crates
 
 | Crate | Purpose |
@@ -30,12 +45,72 @@ let reply = op.decode(&response)?;
 | `wireql-client` | Typed selectors and `Operation` (encode request, decode response) |
 | `wireql-server` | Executor: runs a decoded request against resolvers |
 | `wireql-codegen` | Generates Rust from a schema, for use in `build.rs` |
+| `wireql-macros` | `#[derive(Select)]` and `#[wireql::schema]` (schema defined in Rust) |
 | `wireql` | Facade re-exporting core, client and server (features `client`, `server`) |
-| `example` | A small blog API, end to end |
+| `example` | A small blog API from a `.wql` file |
+| `example-code-first` | The same API defined in Rust: an `api` package and an `app` using it |
 
-None of them has external dependencies.
+Only `wireql-macros` has external dependencies (`syn`, `quote`, `proc-macro2`).
 
-## Using it
+## Defining a schema
+
+There are two ways. Both produce the same generated API and the same bytes.
+
+### In Rust (code first)
+
+The Rust definition is the schema. Put it in its own crate and let both the
+client and the server depend on that crate:
+
+```rust
+// blog-api/src/lib.rs
+#[wireql::schema]
+pub mod api {
+    pub enum Role {
+        #[id(1)] Admin,
+        #[id(2)] Member,
+    }
+
+    pub struct User {
+        #[id(1)] id: u64,
+        #[id(2)] name: String,
+        #[id(3)] email: Option<String>,           // nullable
+        #[id(4)] role: Role,
+        // A field with arguments is written as a function type.
+        #[id(5)] posts: fn(#[id(1)] #[default(10)] first: u32) -> Vec<Post>,
+    }
+
+    pub struct Post {
+        #[id(1)] id: u64,
+        #[id(2)] title: String,
+        #[id(3)] author: User,
+    }
+
+    // An enum whose variants hold structs is a union.
+    pub enum SearchResult {
+        #[id(1)] User(User),
+        #[id(2)] Post(Post),
+    }
+
+    // `Query` and `Mutation` are the roots.
+    pub struct Query {
+        #[id(1)] user: fn(#[id(1)] id: u64) -> Option<User>,
+        #[id(2)] search: fn(#[id(1)] text: String) -> Vec<SearchResult>,
+    }
+}
+```
+
+- The only dependency is `wireql`; there is no build script.
+- The macro replaces the module with the generated API: `api::user::name()`, `api::User`, `api::query(..)`, `api::server::Resolvers`.
+- Every field, argument and variant needs `#[id(n)]`. The id is what goes on the wire, so never change or reuse one. A missing or duplicate id is a compile error.
+- Types: `bool`, `i32`, `i64`, `u32`, `u64`, `f32`, `f64`, `String`, `Vec<u8>` (bytes), `Option<T>`, `Vec<T>` and the module's own types.
+
+Exporting a schema file is a separate, optional step. The generated
+`api::SCHEMA_SOURCE` holds the schema in `.wql` form. The example checks one
+in and has a test that fails when it drifts from the code
+([example-code-first/api/tests/schema_file.rs](example-code-first/api/tests/schema_file.rs)),
+which gives every API change a reviewable diff.
+
+### In a `.wql` file (schema first)
 
 `Cargo.toml`:
 
@@ -67,7 +142,7 @@ A client-only or server-only build can turn off the other half with
 `wireql_codegen::Config::new().server(false).compile(..)` and the matching
 `wireql` feature.
 
-## Schema language
+## Schema language (`.wql`)
 
 ```
 enum Role { 1: admin  2: member }
@@ -114,6 +189,41 @@ For each struct the generator emits a module with one function per field.
 - Combine fields with tuples (up to 12): `(user::id(), user::name())` decodes to `(u64, String)`.
 - `.map(..)` turns a tuple into your own struct.
 - Selecting a field on the wrong struct, or passing a wrong argument type, does not compile.
+
+## Named structs
+
+### Generated schema structs
+
+Each schema struct is also a Rust struct holding all its plain fields
+(scalars, enums and lists of those that need no arguments):
+
+```rust
+let op = schema::query(query::user(1, schema::User::select()));
+// reply.data: Option<schema::User>   { id, name, email, role }
+```
+
+Nested fields such as `User.posts` are left out, because types can refer to
+each other in a cycle. Select them next to the struct, or use a derive.
+
+### `#[derive(Select)]`
+
+```rust
+#[derive(wireql::Select)]
+#[wireql(on = schema::User)]
+struct Profile {
+    name: String,                              // schema field `name`
+    email: Option<String>,                     // `string?`
+    #[wireql(field = posts, args(first = 3))]  // other field name, optional arguments
+    latest: Vec<PostSummary>,                  // nested struct with its own derive
+    #[wireql(with = user::posts(post::id()))]  // any selector expression
+    post_ids: Vec<u64>,
+}
+```
+
+- `Profile::select()` is a selection like any other, so it nests anywhere a tuple does.
+- Deriving on `schema::Query` makes a struct that is a whole request: `schema::query(Dashboard::select())`.
+- Everything is checked at compile time. An unknown field name, a type that differs from the schema (`String` for a `string?` field, say) or a nested struct for the wrong schema struct is an error pointing at the field.
+- Fields with required arguments and union fields need `with`.
 
 ## Server API
 
@@ -204,7 +314,6 @@ further space.
 - Struct-typed arguments (input objects).
 - Subscriptions and streamed responses.
 - A parser for the text form of requests (printing exists, for logs).
-- A derive macro for decoding straight into named structs.
 
 ## Try it
 
@@ -214,4 +323,8 @@ cargo test --workspace
 
 ```bash
 cargo run -p wireql-example
+```
+
+```bash
+cargo run -p blog-app
 ```

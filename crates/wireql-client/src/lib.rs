@@ -108,6 +108,65 @@ tuple_impl!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9);
 tuple_impl!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10);
 tuple_impl!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11);
 
+// ---------------------------------------------------------------- named structs
+
+/// A Rust struct that knows which fields of the schema struct `On` it is
+/// made of, so it can be requested and decoded as a whole.
+///
+/// Implemented by `#[derive(Select)]` for your own structs, and by the
+/// generated schema structs (which hold every plain field).
+///
+/// ```ignore
+/// #[derive(wireql::Select)]
+/// #[wireql(on = schema::User)]
+/// struct UserCard {
+///     name: String,
+///     posts: Vec<schema::Post>,
+/// }
+///
+/// let op = schema::query(query::user(1, UserCard::select()));
+/// ```
+pub trait Select<On>: Sized {
+    /// Append this struct's fields to a request selection.
+    fn push_fields(out: &mut Vec<FieldSel>);
+
+    /// Build the struct from an object's values, in order.
+    fn extract_fields(it: &mut IntoIter<Value>) -> Result<Self>;
+
+    /// The selection that requests exactly this struct.
+    fn select() -> Selected<Self> {
+        Selected(PhantomData)
+    }
+}
+
+/// The [`FieldSet`] for a [`Select`] struct. See [`Select::select`].
+pub struct Selected<T>(PhantomData<fn() -> T>);
+
+impl<On, T: Select<On>> FieldSet<On> for Selected<T> {
+    type Out = T;
+
+    fn push(&self, out: &mut Vec<FieldSel>) {
+        T::push_fields(out);
+    }
+
+    fn extract(&self, it: &mut IntoIter<Value>) -> Result<T> {
+        T::extract_fields(it)
+    }
+}
+
+/// Used by `#[derive(Select)]`: a generated field selector implements this
+/// for every Rust type `T` its field may be decoded as.
+#[diagnostic::on_unimplemented(
+    message = "this schema field cannot be derived as `{T}`",
+    label = "the field type does not fit the schema field",
+    note = "the Rust type must match the schema type (`T?` is `Option<T>`, `[T]` is `Vec<T>`), and a nested struct must implement `Select` for the schema struct",
+    note = "fields with required arguments and union fields need an explicit selector: `#[wireql(with = ...)]`"
+)]
+pub trait FieldAs<On, T> {
+    type Sel: FieldSet<On, Out = T>;
+    fn sel() -> Self::Sel;
+}
+
 // ---------------------------------------------------------------- helpers for generated code
 
 /// The request selection for a field set.

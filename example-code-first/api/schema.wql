@@ -1,0 +1,35 @@
+enum Role {
+  1: admin
+  2: member
+}
+
+struct User {
+  1: id u64
+  2: name string
+  3: email string?
+  4: role Role
+  5: posts(1: first u32 = 10) [Post]
+}
+
+struct Post {
+  1: id u64
+  2: title string
+  3: body string
+  4: author User
+  5: tags [string]
+}
+
+union SearchResult {
+  1: User
+  2: Post
+}
+
+query {
+  1: user(1: id u64) User?
+  2: users [User]
+  3: search(1: text string) [SearchResult]
+}
+
+mutation {
+  1: create_post(1: author_id u64, 2: title string, 3: body string = "") Post
+}

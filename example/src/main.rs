@@ -1,14 +1,26 @@
 //! Run with `cargo run -p wireql-example`.
 
-use wireql::FieldSet;
+use wireql::Select;
 use wireql_example::schema::{self, post, query, search_result, server, user, Role};
 use wireql_example::Backend;
 
-/// Your own type for a decoded selection, filled with `.map(..)`.
+/// Your own view of a user. The derive ties every field to the schema
+/// struct, checks its type at compile time and decodes straight into it.
+#[derive(Debug, Select)]
+#[allow(dead_code)] // only printed through Debug
+#[wireql(on = schema::User)]
 struct UserCard {
     name: String,
     role: Role,
-    post_titles: Vec<String>,
+    #[wireql(field = posts, args(first = 2))]
+    recent_posts: Vec<PostTitle>,
+}
+
+#[derive(Debug, Select)]
+#[allow(dead_code)] // only printed through Debug
+#[wireql(on = schema::Post)]
+struct PostTitle {
+    title: String,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -21,11 +33,11 @@ fn main() -> Result<(), wireql::Error> {
     // Build a request. Every name below is a generated function, so the
     // editor completes it and the compiler checks it. No strings.
     let op = schema::query((
-        query::user(
-            1,
-            (user::name(), user::role(), user::posts(post::title()).first(2))
-                .map(|(name, role, post_titles)| UserCard { name, role, post_titles }),
-        ),
+        // A derived struct: no tuples, no mapping.
+        query::user(1, UserCard::select()),
+        // The generated schema struct: every plain field of `User`.
+        query::user(2, schema::User::select()),
+        // Hand-picked fields, decoded as a tuple.
         query::search("rust", search_result::on(user::name(), (post::title(), post::tags()))),
     ));
 
@@ -38,12 +50,11 @@ fn main() -> Result<(), wireql::Error> {
     println!("response on wire: {} bytes: {}", response.len(), hex(&response));
 
     // The decoded type follows from the selection:
-    // (Option<UserCard>, Vec<search_result::Out<String, (String, Vec<String>)>>)
+    // (Option<UserCard>, Option<schema::User>, Vec<search_result::Out<..>>)
     let reply = op.decode(&response)?;
-    let (card, hits) = reply.data;
-    if let Some(card) = card {
-        println!("\nuser: {} ({:?}), posts: {:?}", card.name, card.role, card.post_titles);
-    }
+    let (card, full, hits) = reply.data;
+    println!("\ncard: {card:?}");
+    println!("full: {full:?}");
     for hit in hits {
         match hit {
             search_result::Out::User(name) => println!("hit: user {name}"),
