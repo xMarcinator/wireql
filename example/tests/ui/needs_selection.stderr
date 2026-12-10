@@ -1,0 +1,42 @@
+error[E0277]: the trait bound `std::string::String: wireql::Select<wireql_example::schema::Post>` is not satisfied
+ --> tests/ui/needs_selection.rs:9:12
+  |
+9 |     posts: Vec<String>,
+  |            ^^^ the trait `wireql::Select<wireql_example::schema::Post>` is not implemented for `std::string::String`
+  |
+help: the trait `wireql::Select<wireql_example::schema::Post>` is implemented for `wireql_example::schema::Post`
+ --> $OUT_DIR[wireql-example]/schema.wireql.rs
+  |
+  | impl wireql::Select<Post> for Post {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: required for `wireql_example::schema::user::Posts<()>` to implement `FieldAs<wireql_example::schema::User, Vec<std::string::String>>`
+
+error[E0277]: the trait bound `std::string::String: wireql::Select<wireql_example::schema::Post>` is not satisfied
+ --> tests/ui/needs_selection.rs:6:10
+  |
+6 | #[derive(Select)]
+  |          ^^^^^^ the trait `wireql::Select<wireql_example::schema::Post>` is not implemented for `std::string::String`
+  |
+help: the trait `wireql::Select<wireql_example::schema::Post>` is implemented for `wireql_example::schema::Post`
+ --> $OUT_DIR[wireql-example]/schema.wireql.rs
+  |
+  | impl wireql::Select<Post> for Post {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: required for `Selected<std::string::String>` to implement `FieldSet<wireql_example::schema::Post>`
+  = note: 1 redundant requirement hidden
+  = note: required for `wireql_example::schema::user::Posts<Selected<std::string::String>>` to implement `FieldSet<wireql_example::schema::User>`
+  = note: this error originates in the derive macro `Select` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `std::string::String: wireql::Select<wireql_example::schema::Post>` is not satisfied
+ --> tests/ui/needs_selection.rs:6:10
+  |
+6 | #[derive(Select)]
+  |          ^^^^^^ the trait `wireql::Select<wireql_example::schema::Post>` is not implemented for `std::string::String`
+  |
+help: the trait `wireql::Select<wireql_example::schema::Post>` is implemented for `wireql_example::schema::Post`
+ --> $OUT_DIR[wireql-example]/schema.wireql.rs
+  |
+  | impl wireql::Select<Post> for Post {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: required for `Selected<std::string::String>` to implement `FieldSet<wireql_example::schema::Post>`
+  = note: this error originates in the derive macro `Select` (in Nightly builds, run with -Z macro-backtrace for more info)

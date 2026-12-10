@@ -32,6 +32,14 @@ query {
   3: search(1: text string) [SearchResult]
 }
 
+// An input: a struct that is sent as an argument.
+input NewPost {
+  1: authorId u64
+  2: title    string
+  3: body     string = ""   // optional: has a default
+  4: tags     [string]?     // optional: nullable
+}
+
 mutation {
-  1: createPost(1: authorId u64, 2: title string, 3: body string = "") Post
+  1: createPost(1: post NewPost) Post
 }

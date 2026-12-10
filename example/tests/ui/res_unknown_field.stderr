@@ -1,0 +1,85 @@
+error[E0277]: schema struct `wireql_example::schema::User` has no field with this name
+ --> tests/ui/res_unknown_field.rs:5:1
+  |
+5 | #[wireql::resolvers(on = schema::User, ctx = Backend)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a field of `wireql_example::schema::User`
+  |
+  = help: the trait `FieldSpec<Backend, 16837019032135081453>` is not implemented for `wireql_example::schema::User`
+  = note: or `Backend` does not implement the generated `server::Types` trait
+  = help: `wireql_example::schema::User` implements trait `FieldSpec<C, NAME>`:
+            FieldSpec<C, 11770417248060584889>
+            FieldSpec<C, 1311787414694181895>
+            FieldSpec<C, 14176396743819860870>
+            FieldSpec<C, 14624936443175169884>
+            FieldSpec<C, 628021283683842752>
+  = note: this error originates in the attribute macro `wireql::resolvers` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: schema struct `wireql_example::schema::User` has no field with this name
+ --> $WORKSPACE/crates/wireql-server/src/lib.rs
+  |
+  |     fn resolve(&self, ctx: &C, args: S::Args) -> impl Future<Output = Result<S::Out, String>> + Send;
+  |                                      ^^^^^^^ not a field of `wireql_example::schema::User`
+  |
+  = help: the trait `FieldSpec<Backend, 16837019032135081453>` is not implemented for `wireql_example::schema::User`
+  = note: or `Backend` does not implement the generated `server::Types` trait
+  = help: `wireql_example::schema::User` implements trait `FieldSpec<C, NAME>`:
+            FieldSpec<C, 11770417248060584889>
+            FieldSpec<C, 1311787414694181895>
+            FieldSpec<C, 14176396743819860870>
+            FieldSpec<C, 14624936443175169884>
+            FieldSpec<C, 628021283683842752>
+
+error[E0277]: schema struct `wireql_example::schema::User` has no field with this name
+ --> tests/ui/res_unknown_field.rs:7:14
+  |
+7 |     async fn nickname(&self) -> Result<String, String> {
+  |              ^^^^^^^^ not a field of `wireql_example::schema::User`
+  |
+  = help: the trait `FieldSpec<Backend, 16837019032135081453>` is not implemented for `wireql_example::schema::User`
+  = note: or `Backend` does not implement the generated `server::Types` trait
+  = help: `wireql_example::schema::User` implements trait `FieldSpec<C, NAME>`:
+            FieldSpec<C, 11770417248060584889>
+            FieldSpec<C, 1311787414694181895>
+            FieldSpec<C, 14176396743819860870>
+            FieldSpec<C, 14624936443175169884>
+            FieldSpec<C, 628021283683842752>
+note: required by a bound in `ResolveField`
+ --> $WORKSPACE/crates/wireql-server/src/lib.rs
+  |
+  | pub trait ResolveField<S: FieldSpec<C, NAME>, C, const NAME: u64>: Send + Sync + 'static {
+  |                           ^^^^^^^^^^^^^^^^^^ required by this bound in `ResolveField`
+
+error[E0277]: schema struct `wireql_example::schema::User` has no field with this name
+ --> tests/ui/res_unknown_field.rs:5:26
+  |
+5 | #[wireql::resolvers(on = schema::User, ctx = Backend)]
+  |                          ^^^^^^^^^^^^ not a field of `wireql_example::schema::User`
+  |
+  = help: the trait `FieldSpec<Backend, 16837019032135081453>` is not implemented for `wireql_example::schema::User`
+  = note: or `Backend` does not implement the generated `server::Types` trait
+  = help: `wireql_example::schema::User` implements trait `FieldSpec<C, NAME>`:
+            FieldSpec<C, 11770417248060584889>
+            FieldSpec<C, 1311787414694181895>
+            FieldSpec<C, 14176396743819860870>
+            FieldSpec<C, 14624936443175169884>
+            FieldSpec<C, 628021283683842752>
+
+error[E0277]: schema struct `wireql_example::schema::User` has no field with this name
+ --> tests/ui/res_unknown_field.rs:7:14
+  |
+7 |     async fn nickname(&self) -> Result<String, String> {
+  |              ^^^^^^^^ not a field of `wireql_example::schema::User`
+  |
+  = help: the trait `wireql::NamedField<16837019032135081453>` is not implemented for `wireql_example::schema::User`
+  = help: `wireql_example::schema::User` implements trait `wireql::NamedField<NAME>`:
+            wireql::NamedField<11770417248060584889>
+            wireql::NamedField<1311787414694181895>
+            wireql::NamedField<14176396743819860870>
+            wireql::NamedField<14624936443175169884>
+            wireql::NamedField<628021283683842752>
+note: required by a bound in `__wireql_named`
+ --> tests/ui/res_unknown_field.rs:5:1
+  |
+5 | #[wireql::resolvers(on = schema::User, ctx = Backend)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `__wireql_named`
+  = note: this error originates in the attribute macro `wireql::resolvers` (in Nightly builds, run with -Z macro-backtrace for more info)

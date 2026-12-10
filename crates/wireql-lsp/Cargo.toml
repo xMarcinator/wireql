@@ -1,0 +1,13 @@
+[package]
+name = "wireql-lsp"
+description = "Language server for wireql schema files (.wql): diagnostics, completion, hover, go to definition"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "wireql-lsp"
+path = "src/main.rs"
+
+[dependencies]
+wireql-schema.workspace = true
+serde_json = "1"

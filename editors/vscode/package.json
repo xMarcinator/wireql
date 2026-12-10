@@ -1,0 +1,50 @@
+{
+  "name": "wireql",
+  "displayName": "wireql",
+  "description": "Highlighting, errors, completion, hover and go to definition for wireql schema files (.wql)",
+  "version": "0.1.0",
+  "publisher": "wireql",
+  "private": true,
+  "license": "MIT",
+  "engines": { "vscode": "^1.82.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "wql",
+        "aliases": ["wireql schema", "wql"],
+        "extensions": [".wql"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "wql", "scopeName": "source.wql", "path": "./syntaxes/wql.tmLanguage.json" }
+    ],
+    "configuration": {
+      "title": "wireql",
+      "properties": {
+        "wireql.server.path": {
+          "type": "string",
+          "default": "wireql-lsp",
+          "description": "The wireql-lsp executable: a name on PATH or a full path. Install it with `cargo install --path crates/wireql-lsp`."
+        }
+      }
+    },
+    "commands": [
+      { "command": "wireql.restartServer", "title": "wireql: Restart language server" }
+    ]
+  },
+  "scripts": {
+    "test": "node test/grammar.test.js",
+    "package": "vsce package --allow-missing-repository"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.0.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.0.0"
+  }
+}

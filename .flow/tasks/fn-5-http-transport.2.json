@@ -1,0 +1,16 @@
+{
+  "assignee": null,
+  "claim_note": "",
+  "claimed_at": null,
+  "created_at": "2026-12-10T18:42:19.183845Z",
+  "depends_on": [
+    "fn-5-http-transport.1"
+  ],
+  "id": "fn-5-http-transport.2",
+  "priority": null,
+  "spec": "fn-5-http-transport",
+  "spec_path": ".flow/tasks/fn-5-http-transport.2.md",
+  "status": "todo",
+  "title": "Run the example as a server and a client process",
+  "updated_at": "2026-12-10T18:42:19.183845Z"
+}

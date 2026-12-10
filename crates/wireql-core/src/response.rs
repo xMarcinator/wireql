@@ -123,6 +123,7 @@ fn write_object(schema: &Schema, st: usize, sel: &[FieldSel], v: &Value, w: &mut
 
 fn write_value(schema: &Schema, kind: &Kind, sub: &Sub, v: &Value, w: &mut Writer) -> Result<()> {
     match kind {
+        Kind::Input(_) => bail!("internal: an input cannot be a field type"),
         Kind::Scalar(_) | Kind::Enum(_) => write_scalar(w, kind, v),
         Kind::List(item) => {
             let Value::List(xs) = v else {
@@ -183,6 +184,7 @@ fn read_object(schema: &Schema, st: usize, sel: &[FieldSel], r: &mut Reader) -> 
 
 fn read_value(schema: &Schema, kind: &Kind, sub: &Sub, r: &mut Reader) -> Result<Value> {
     match kind {
+        Kind::Input(_) => bail!("internal: an input cannot be a field type"),
         Kind::Scalar(_) | Kind::Enum(_) => read_scalar(r, kind),
         Kind::List(item) => {
             let n = r.count()?;

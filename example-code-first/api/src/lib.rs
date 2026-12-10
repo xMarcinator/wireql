@@ -58,9 +58,23 @@ pub mod api {
         search: fn(#[id(1)] text: String) -> Vec<SearchResult>,
     }
 
+    // An input: a struct that is sent as an argument.
+    #[input]
+    pub struct NewPost {
+        #[id(1)]
+        author_id: u64,
+        #[id(2)]
+        title: String,
+        #[id(3)]
+        #[default("")]
+        body: String,
+        #[id(4)]
+        tags: Option<Vec<String>>,
+    }
+
     pub struct Mutation {
         #[id(1)]
-        create_post: fn(#[id(1)] author_id: u64, #[id(2)] title: String, #[id(3)] #[default("")] body: String) -> Post,
+        create_post: fn(#[id(1)] post: NewPost) -> Post,
     }
 }
 

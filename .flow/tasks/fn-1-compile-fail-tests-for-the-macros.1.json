@@ -1,0 +1,14 @@
+{
+  "assignee": null,
+  "claim_note": "",
+  "claimed_at": null,
+  "created_at": "2026-12-10T18:42:16.263242Z",
+  "depends_on": [],
+  "id": "fn-1-compile-fail-tests-for-the-macros.1",
+  "priority": null,
+  "spec": "fn-1-compile-fail-tests-for-the-macros",
+  "spec_path": ".flow/tasks/fn-1-compile-fail-tests-for-the-macros.1.md",
+  "status": "todo",
+  "title": "Add trybuild compile-fail suites for derive(Select) and the schema macro",
+  "updated_at": "2026-12-10T18:42:16.263242Z"
+}

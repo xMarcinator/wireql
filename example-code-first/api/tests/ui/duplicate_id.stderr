@@ -1,0 +1,5 @@
+error: invalid schema: field id 1 is used twice in `Query`
+ --> tests/ui/duplicate_id.rs:2:9
+  |
+2 | pub mod api {
+  |         ^^^

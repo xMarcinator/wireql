@@ -1,0 +1,5 @@
+error: missing `#[wireql(on = <schema struct>)]`, for example `#[wireql(on = schema::User)]`
+ --> tests/ui/obj_missing_on.rs:2:8
+  |
+2 | struct Row {
+  |        ^^^

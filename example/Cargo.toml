@@ -4,10 +4,15 @@ description = "A small blog API showing wireql end to end"
 version.workspace = true
 edition.workspace = true
 publish = false
+default-run = "wireql-example"
 
 [dependencies]
 wireql.workspace = true
 tokio.workspace = true
+wireql-http.workspace = true
 
 [build-dependencies]
 wireql-codegen.workspace = true
+
+[dev-dependencies]
+trybuild.workspace = true

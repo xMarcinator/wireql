@@ -23,6 +23,9 @@ pub enum Value {
     /// A union: the variant id and its object. Variant 0 means the value is a
     /// variant the request did not select; its payload is `Null`.
     Union(u32, Box<Value>),
+    /// An input argument: `(field id, value)` pairs in ascending id order.
+    /// Fields left out take their default on the server.
+    Input(Vec<(u32, Value)>),
 }
 
 /// Convert a Rust value into a [`Value`].
@@ -118,7 +121,8 @@ pub fn literal_value(lit: &Literal, ty: &Type) -> Value {
     }
 }
 
-/// Check that a value fits a leaf type (scalars, enums and lists of those).
+/// Check that a value fits a leaf or input type (scalars, enums, inputs and
+/// lists of those).
 pub fn check_leaf(schema: &Schema, ty: &Type, v: &Value) -> Result<()> {
     if matches!(v, Value::Null) {
         if ty.nullable {
@@ -147,6 +151,26 @@ pub fn check_leaf(schema: &Schema, ty: &Type, v: &Value) -> Result<()> {
             Ok(())
         }
         (Kind::List(item), Value::List(xs)) => xs.iter().try_for_each(|x| check_leaf(schema, item, x)),
+        (Kind::Input(i), Value::Input(pairs)) => {
+            let def = &schema.inputs[*i];
+            let mut last = 0;
+            for (id, v) in pairs {
+                let Some(fd) = def.field(*id) else {
+                    bail!("input `{}` has no field with id {id}", def.name);
+                };
+                if *id <= last {
+                    bail!("fields of input `{}` must be in ascending id order, each at most once", def.name);
+                }
+                last = *id;
+                check_leaf(schema, &fd.ty, v).map_err(|e| Error(format!("field `{}` of input `{}`: {e}", fd.name, def.name)))?;
+            }
+            for fd in &def.fields {
+                if fd.is_required() && !pairs.iter().any(|(id, _)| *id == fd.id) {
+                    bail!("input `{}` is missing required field `{}`", def.name, fd.name);
+                }
+            }
+            Ok(())
+        }
         (kind, v) => bail!("value {v:?} does not fit type {kind:?}"),
     }
 }
@@ -186,8 +210,8 @@ pub(crate) fn read_scalar(r: &mut Reader, kind: &Kind) -> Result<Value> {
     })
 }
 
-/// Write a leaf value (used for arguments). Nullable types get a presence byte.
-pub(crate) fn write_leaf(w: &mut Writer, ty: &Type, v: &Value) -> Result<()> {
+/// Write an argument value. Nullable types get a presence byte.
+pub(crate) fn write_leaf(schema: &Schema, w: &mut Writer, ty: &Type, v: &Value) -> Result<()> {
     if ty.nullable {
         if matches!(v, Value::Null) {
             w.u8(0);
@@ -198,13 +222,27 @@ pub(crate) fn write_leaf(w: &mut Writer, ty: &Type, v: &Value) -> Result<()> {
     match (&ty.kind, v) {
         (Kind::List(item), Value::List(xs)) => {
             w.varint(xs.len() as u64);
-            xs.iter().try_for_each(|x| write_leaf(w, item, x))
+            xs.iter().try_for_each(|x| write_leaf(schema, w, item, x))
+        }
+        (Kind::Input(i), Value::Input(pairs)) => {
+            let def = &schema.inputs[*i];
+            w.varint(pairs.len() as u64);
+            for (id, v) in pairs {
+                let Some(fd) = def.field(*id) else {
+                    bail!("input `{}` has no field with id {id}", def.name);
+                };
+                w.varint(*id as u64);
+                write_leaf(schema, w, &fd.ty, v)?;
+            }
+            Ok(())
         }
         (kind, v) => write_scalar(w, kind, v),
     }
 }
 
-pub(crate) fn read_leaf(r: &mut Reader, ty: &Type) -> Result<Value> {
+// Nesting needs no depth limit here: inputs cannot contain themselves, so the
+// schema bounds how deep a value goes.
+pub(crate) fn read_leaf(schema: &Schema, r: &mut Reader, ty: &Type) -> Result<Value> {
     if ty.nullable {
         match r.u8()? {
             0 => return Ok(Value::Null),
@@ -215,7 +253,20 @@ pub(crate) fn read_leaf(r: &mut Reader, ty: &Type) -> Result<Value> {
     match &ty.kind {
         Kind::List(item) => {
             let n = r.count()?;
-            (0..n).map(|_| read_leaf(r, item)).collect::<Result<Vec<_>>>().map(Value::List)
+            (0..n).map(|_| read_leaf(schema, r, item)).collect::<Result<Vec<_>>>().map(Value::List)
+        }
+        Kind::Input(i) => {
+            let def = &schema.inputs[*i];
+            let n = r.count()?;
+            let mut pairs = Vec::with_capacity(n);
+            for _ in 0..n {
+                let id = r.u32()?;
+                let Some(fd) = def.field(id) else {
+                    bail!("input `{}` has no field with id {id}", def.name);
+                };
+                pairs.push((id, read_leaf(schema, r, &fd.ty)?));
+            }
+            Ok(Value::Input(pairs))
         }
         kind => read_scalar(r, kind),
     }

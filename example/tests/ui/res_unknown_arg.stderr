@@ -1,0 +1,11 @@
+error[E0609]: no field `frist` on type `UserPostsArgs`
+ --> tests/ui/res_unknown_arg.rs:7:42
+  |
+7 |     async fn posts(&self, frist: u32) -> Result<Vec<PostRow>, String> {
+  |                                          ^^^^^^ unknown field
+  |
+help: a field with a similar name exists
+  |
+7 -     async fn posts(&self, frist: u32) -> Result<Vec<PostRow>, String> {
+7 +     async fn posts(&self, frist: u32) -> first<Vec<PostRow>, String> {
+  |

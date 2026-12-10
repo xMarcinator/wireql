@@ -1,0 +1,5 @@
+error: a #[wireql::schema] module may only contain `struct` and `enum` definitions
+ --> tests/ui/unsupported_item.rs:8:5
+  |
+8 |     pub fn helper() {}
+  |     ^^^

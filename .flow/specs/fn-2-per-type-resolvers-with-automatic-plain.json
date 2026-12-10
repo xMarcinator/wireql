@@ -1,0 +1,26 @@
+{
+  "branch_name": "fn-2-per-type-resolvers-with-automatic-plain",
+  "created_at": "2026-12-10T18:42:16.619903Z",
+  "depends_on_epics": [
+    "fn-1-compile-fail-tests-for-the-macros"
+  ],
+  "id": "fn-2-per-type-resolvers-with-automatic-plain",
+  "next_task": 1,
+  "plan_review_status": "unknown",
+  "plan_reviewed_at": null,
+  "spec_path": ".flow/specs/fn-2-per-type-resolvers-with-automatic-plain.md",
+  "status": "open",
+  "title": "Per-type resolvers with automatic plain fields",
+  "tracker": {
+    "baseHashFlow": null,
+    "baseHashTracker": null,
+    "depRelations": [],
+    "id": null,
+    "identifier": null,
+    "lastSyncedAt": null,
+    "mergeBaseFlow": null,
+    "mergeBaseTracker": null,
+    "url": null
+  },
+  "updated_at": "2026-12-10T18:42:25.090825Z"
+}

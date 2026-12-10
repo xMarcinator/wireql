@@ -1,0 +1,16 @@
+{
+  "assignee": null,
+  "claim_note": "",
+  "claimed_at": null,
+  "created_at": "2026-12-10T18:42:17.732457Z",
+  "depends_on": [
+    "fn-3-input-objects-as-arguments.1"
+  ],
+  "id": "fn-3-input-objects-as-arguments.2",
+  "priority": null,
+  "spec": "fn-3-input-objects-as-arguments",
+  "spec_path": ".flow/tasks/fn-3-input-objects-as-arguments.2.md",
+  "status": "todo",
+  "title": "Generate input structs for client and server, and accept them in the schema macro",
+  "updated_at": "2026-12-10T18:42:17.732457Z"
+}

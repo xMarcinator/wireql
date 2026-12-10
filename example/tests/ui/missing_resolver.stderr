@@ -1,0 +1,34 @@
+error[E0277]: `U` is missing a resolver for a field of schema struct `wireql_example::schema::User`
+  --> tests/ui/missing_resolver.rs:32:17
+   |
+32 |     type User = U;
+   |                 ^ a field of `wireql_example::schema::User` has no resolver here
+   |
+help: the trait `ResolveField<wireql_example::schema::User, Ctx, 1311787414694181895>` is not implemented for `U`
+  --> tests/ui/missing_resolver.rs:7:1
+   |
+ 7 | struct U {
+   | ^^^^^^^^
+   = note: the field is named in the `required for .. to implement` note below
+   = note: give the struct a member of that name and `#[derive(wireql::Object)]`, or write a method of that name in a `#[wireql::resolvers]` block
+   = note: a member whose type differs from the schema type does not count
+help: `U` implements trait `ResolveField<S, C, NAME>`
+  --> tests/ui/missing_resolver.rs:5:17
+   |
+ 5 | #[derive(Clone, wireql::Object)]
+   |                 ^^^^^^^^^^^^^^
+   |                 |
+   |                 `ResolveField<wireql_example::schema::User, C, 11770417248060584889>`
+   |                 `ResolveField<wireql_example::schema::User, C, 14176396743819860870>`
+   |                 `ResolveField<wireql_example::schema::User, C, 628021283683842752>`
+...
+23 | #[wireql::resolvers(on = schema::User, ctx = Ctx)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ResolveField<wireql_example::schema::User, Ctx, 14624936443175169884>`
+   = note: required for `<Ctx as Types>::User` to implement `wireql_example::schema::server::user::Email<Ctx>`
+   = note: required for `<Ctx as Types>::User` to implement `UserFields<Ctx>`
+note: required by a bound in `wireql_example::schema::server::Types::User`
+  --> $OUT_DIR[wireql-example]/schema.wireql.rs
+   |
+   |         type User: UserFields<Self>;
+   |                    ^^^^^^^^^^^^^^^^ required by this bound in `Types::User`
+   = note: this error originates in the derive macro `wireql::Object` which comes from the expansion of the attribute macro `wireql::resolvers` (in Nightly builds, run with -Z macro-backtrace for more info)

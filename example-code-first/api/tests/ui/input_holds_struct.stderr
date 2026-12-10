@@ -1,0 +1,5 @@
+error: invalid schema: input field `like` must be a scalar, an enum, an input or a list of those
+ --> tests/ui/input_holds_struct.rs:2:9
+  |
+2 | pub mod api {
+  |         ^^^

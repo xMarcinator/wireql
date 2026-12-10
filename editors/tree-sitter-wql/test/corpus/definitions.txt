@@ -1,0 +1,156 @@
+==================
+struct with arguments, defaults, lists and nullables
+==================
+
+// A user.
+struct User {
+  1: id    u64
+  2: email string?
+  3: posts(1: first u32 = 10, 2: order Order = newest) [Post]?
+}
+
+---
+
+(source_file
+  (comment)
+  (struct_definition
+    (type_identifier)
+    (field_list
+      (field
+        (id)
+        (identifier)
+        (scalar_type))
+      (field
+        (id)
+        (identifier)
+        (nullable_type
+          (scalar_type)))
+      (field
+        (id)
+        (identifier)
+        (arguments
+          (argument
+            (id)
+            (identifier)
+            (scalar_type)
+            (number))
+          (argument
+            (id)
+            (identifier)
+            (type_identifier)
+            (enum_literal
+              (identifier))))
+        (nullable_type
+          (list_type
+            (type_identifier)))))))
+
+==================
+enum, union and roots
+==================
+
+enum Role { 1: admin  2: member }
+union Hit { 1: User, 2: Post }
+query { 1: user(1: id u64) User? }
+mutation { 1: rename(1: name string = "a \"b\"", 2: force bool = true, 3: note string? = null) u32 }
+
+---
+
+(source_file
+  (enum_definition
+    (type_identifier)
+    (enum_value
+      (id)
+      (identifier))
+    (enum_value
+      (id)
+      (identifier)))
+  (union_definition
+    (type_identifier)
+    (union_variant
+      (id)
+      (type_identifier))
+    (union_variant
+      (id)
+      (type_identifier)))
+  (query_definition
+    (field_list
+      (field
+        (id)
+        (identifier)
+        (arguments
+          (argument
+            (id)
+            (identifier)
+            (scalar_type)))
+        (nullable_type
+          (type_identifier)))))
+  (mutation_definition
+    (field_list
+      (field
+        (id)
+        (identifier)
+        (arguments
+          (argument
+            (id)
+            (identifier)
+            (scalar_type)
+            (string
+              (string_content)
+              (escape_sequence)
+              (string_content)
+              (escape_sequence)))
+          (argument
+            (id)
+            (identifier)
+            (scalar_type)
+            (boolean))
+          (argument
+            (id)
+            (identifier)
+            (nullable_type
+              (scalar_type))
+            (null)))
+        (scalar_type)))))
+
+==================
+input
+==================
+
+input NewPost {
+  1: title string
+  2: weight f64 = -1.5
+  3: tags [Tag]?
+}
+
+---
+
+(source_file
+  (input_definition
+    (type_identifier)
+    (input_field
+      (id)
+      (identifier)
+      (scalar_type))
+    (input_field
+      (id)
+      (identifier)
+      (scalar_type)
+      (number))
+    (input_field
+      (id)
+      (identifier)
+      (nullable_type
+        (list_type
+          (type_identifier))))))
+
+==================
+a broken item is reported as an error
+:error
+==================
+
+struct A { 1: x }
+enum B { 1: one }
+
+---
+
+

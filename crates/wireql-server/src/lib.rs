@@ -52,6 +52,57 @@ pub trait Resolver: Sync {
     ) -> BoxFuture<'a, Result<Out, String>>;
 }
 
+/// Describes one field of a schema struct to the per-type resolver API.
+/// Generated code implements it on the schema struct, once per field.
+///
+/// `C` is the context type. `NAME` identifies the field: a hash of its name,
+/// which the macros and the code generator compute the same way.
+#[diagnostic::on_unimplemented(
+    message = "schema struct `{Self}` has no field with this name",
+    label = "not a field of `{Self}`",
+    note = "or `{C}` does not implement the generated `server::Types` trait"
+)]
+pub trait FieldSpec<C, const NAME: u64> {
+    /// The field's arguments: a generated struct with one member per
+    /// argument, or `()`.
+    type Args: Send;
+    /// What a resolver for the field returns.
+    type Out;
+}
+
+/// A resolver for one field of schema struct `S`, on the Rust value behind
+/// that struct.
+///
+/// Implemented by `#[derive(wireql::Object)]` for fields that are plain
+/// members of the value, and by `#[wireql::resolvers]` for methods.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is missing a resolver for a field of schema struct `{S}`",
+    label = "a field of `{S}` has no resolver here",
+    note = "the field is named in the `required for .. to implement` note below",
+    note = "give the struct a member of that name and `#[derive(wireql::Object)]`, or write a method of that name in a `#[wireql::resolvers]` block",
+    note = "a member whose type differs from the schema type does not count"
+)]
+pub trait ResolveField<S: FieldSpec<C, NAME>, C, const NAME: u64>: Send + Sync + 'static {
+    fn resolve(&self, ctx: &C, args: S::Args) -> impl Future<Output = Result<S::Out, String>> + Send;
+}
+
+/// Whether the schema struct has a field of that name.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "schema struct `{Self}` has no field with this name",
+    label = "not a field of `{Self}`"
+)]
+pub trait NamedField<const NAME: u64> {}
+
+/// Whether a plain struct member of type `T` can back the field.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "a member of type `{T}` cannot back this field of `{Self}`",
+    label = "the type does not match the schema type",
+    note = "the Rust type must match the schema type (`T?` is `Option<T>`, `[T]` is `Vec<T>`)"
+)]
+pub trait PlainAs<T, const NAME: u64> {}
+
 /// Decode a request, run it and encode the response. Never fails: problems
 /// are reported inside the response.
 pub async fn execute(schema: &Schema, resolver: &dyn Resolver, request: &[u8]) -> Vec<u8> {

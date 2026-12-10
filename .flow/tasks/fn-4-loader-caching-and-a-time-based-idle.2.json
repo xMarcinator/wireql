@@ -1,0 +1,16 @@
+{
+  "assignee": null,
+  "claim_note": "",
+  "claimed_at": null,
+  "created_at": "2026-12-10T18:42:18.446659Z",
+  "depends_on": [
+    "fn-4-loader-caching-and-a-time-based-idle.1"
+  ],
+  "id": "fn-4-loader-caching-and-a-time-based-idle.2",
+  "priority": null,
+  "spec": "fn-4-loader-caching-and-a-time-based-idle",
+  "spec_path": ".flow/tasks/fn-4-loader-caching-and-a-time-based-idle.2.md",
+  "status": "todo",
+  "title": "Time-based idle window",
+  "updated_at": "2026-12-10T18:42:18.446659Z"
+}

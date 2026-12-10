@@ -1,0 +1,14 @@
+{
+  "assignee": null,
+  "claim_note": "",
+  "claimed_at": null,
+  "created_at": "2026-12-10T18:42:17.732412Z",
+  "depends_on": [],
+  "id": "fn-3-input-objects-as-arguments.1",
+  "priority": null,
+  "spec": "fn-3-input-objects-as-arguments",
+  "spec_path": ".flow/tasks/fn-3-input-objects-as-arguments.1.md",
+  "status": "todo",
+  "title": "Inputs in the schema, the wire format and the text form",
+  "updated_at": "2026-12-10T18:42:17.732412Z"
+}

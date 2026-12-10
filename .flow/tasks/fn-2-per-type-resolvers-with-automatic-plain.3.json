@@ -1,0 +1,16 @@
+{
+  "assignee": null,
+  "claim_note": "",
+  "claimed_at": null,
+  "created_at": "2026-12-10T18:42:16.985975Z",
+  "depends_on": [
+    "fn-2-per-type-resolvers-with-automatic-plain.1"
+  ],
+  "id": "fn-2-per-type-resolvers-with-automatic-plain.3",
+  "priority": null,
+  "spec": "fn-2-per-type-resolvers-with-automatic-plain",
+  "spec_path": ".flow/tasks/fn-2-per-type-resolvers-with-automatic-plain.3.md",
+  "status": "todo",
+  "title": "#[wireql::resolvers] impl blocks with context and argument injection",
+  "updated_at": "2026-12-10T18:42:16.985975Z"
+}

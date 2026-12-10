@@ -1,0 +1,13 @@
+error: a resolver must be an `async fn`; move helper functions to another impl block
+ --> tests/ui/res_not_async.rs:7:5
+  |
+7 |     fn name(&self) -> Result<String, String> {
+  |     ^^
+
+warning: unused imports: `Backend` and `schema`
+ --> tests/ui/res_not_async.rs:1:22
+  |
+1 | use wireql_example::{schema, Backend};
+  |                      ^^^^^^  ^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default

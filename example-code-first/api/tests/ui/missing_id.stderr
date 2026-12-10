@@ -1,0 +1,5 @@
+error: missing `#[id(n)]`: every field needs a stable numeric id, which is what goes on the wire
+ --> tests/ui/missing_id.rs:4:9
+  |
+4 |         name: String,
+  |         ^^^^

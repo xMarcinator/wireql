@@ -1,0 +1,20 @@
+error[E0277]: a member of type `u32` cannot back this field of `wireql_example::schema::User`
+ --> tests/ui/obj_wrong_type.rs:4:15
+  |
+4 | #[wireql(on = schema::User)]
+  |               ^^^^^^^^^^^^ the type does not match the schema type
+  |
+  = help: the trait `wireql::PlainAs<u32, 14176396743819860870>` is not implemented for `wireql_example::schema::User`
+  = note: the Rust type must match the schema type (`T?` is `Option<T>`, `[T]` is `Vec<T>`)
+  = help: `wireql_example::schema::User` implements trait `wireql::PlainAs<T, NAME>`:
+            wireql::PlainAs<Option<std::string::String>, 1311787414694181895>
+            wireql::PlainAs<T, 14624936443175169884>
+            wireql::PlainAs<std::string::String, 14176396743819860870>
+            wireql::PlainAs<u64, 628021283683842752>
+            wireql::PlainAs<wireql_example::schema::Role, 11770417248060584889>
+note: required by a bound in `__wireql_plain`
+ --> tests/ui/obj_wrong_type.rs:3:17
+  |
+3 | #[derive(Clone, wireql::Object)]
+  |                 ^^^^^^^^^^^^^^ required by this bound in `__wireql_plain`
+  = note: this error originates in the derive macro `wireql::Object` (in Nightly builds, run with -Z macro-backtrace for more info)

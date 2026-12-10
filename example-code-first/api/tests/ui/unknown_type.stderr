@@ -1,0 +1,5 @@
+error: invalid schema: unknown type `Item`
+ --> tests/ui/unknown_type.rs:2:9
+  |
+2 | pub mod api {
+  |         ^^^

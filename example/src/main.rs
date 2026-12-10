@@ -47,7 +47,7 @@ async fn main() -> Result<(), wireql::Error> {
     println!("request on wire : {} bytes: {}", request.len(), hex(&request));
 
     // The server only ever sees bytes.
-    let response = server::execute(&backend, &request).await;
+    let response = server::execute_with(&backend, &request).await;
     println!("response on wire: {} bytes: {}", response.len(), hex(&response));
 
     // The decoded type follows from the selection:
@@ -68,7 +68,7 @@ async fn main() -> Result<(), wireql::Error> {
     // one lookup each instead of one per row.
     backend.take_lookups();
     let op = schema::query(query::users((user::name(), user::posts((post::title(), post::author(user::name()))))));
-    let response = server::execute(&backend, &op.encode()?).await;
+    let response = server::execute_with(&backend, &op.encode()?).await;
     op.decode(&response)?;
     println!("\nnested query    : {}", op.to_text()?);
     println!("batched lookups : {:?}", backend.take_lookups());

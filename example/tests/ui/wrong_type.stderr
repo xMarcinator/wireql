@@ -1,0 +1,23 @@
+error[E0277]: this schema field cannot be derived as `u32`
+ --> tests/ui/wrong_type.rs:7:11
+  |
+7 |     name: u32,
+  |           ^^^ the field type does not fit the schema field
+  |
+  = note: the Rust type must match the schema type (`T?` is `Option<T>`, `[T]` is `Vec<T>`), and a nested struct must implement `Select` for the schema struct
+  = note: fields with required arguments and union fields need an explicit selector: `#[wireql(with = ...)]`
+help: the trait `FieldAs<User, u32>` is not implemented for `wireql_example::schema::user::Name`
+      but trait `FieldAs<User, std::string::String>` is implemented for it
+ --> $OUT_DIR[wireql-example]/schema.wireql.rs
+  |
+  |     impl wireql::FieldAs<super::User, ::std::string::String> for Name {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: for that trait implementation, expected `std::string::String`, found `u32`
+note: required by a bound in `wireql_example::schema::User::__name`
+ --> $OUT_DIR[wireql-example]/schema.wireql.rs
+  |
+  |     pub fn __name<T>() -> <user::Name as wireql::FieldAs<User, T>>::Sel
+  |            ------ required by a bound in this associated function
+  |     where
+  |         user::Name: wireql::FieldAs<User, T>,
+  |                     ^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `User::__name`

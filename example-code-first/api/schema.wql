@@ -30,6 +30,13 @@ query {
   3: search(1: text string) [SearchResult]
 }
 
+input NewPost {
+  1: author_id u64
+  2: title string
+  3: body string = ""
+  4: tags [string]?
+}
+
 mutation {
-  1: create_post(1: author_id u64, 2: title string, 3: body string = "") Post
+  1: create_post(1: post NewPost) Post
 }

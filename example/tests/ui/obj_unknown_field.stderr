@@ -1,0 +1,40 @@
+error[E0277]: schema struct `wireql_example::schema::User` has no field with this name
+ --> tests/ui/obj_unknown_field.rs:6:5
+  |
+6 |     nickname: String,
+  |     ^^^^^^^^ not a field of `wireql_example::schema::User`
+  |
+  = help: the trait `wireql::NamedField<16837019032135081453>` is not implemented for `wireql_example::schema::User`
+  = help: `wireql_example::schema::User` implements trait `wireql::NamedField<NAME>`:
+            wireql::NamedField<11770417248060584889>
+            wireql::NamedField<1311787414694181895>
+            wireql::NamedField<14176396743819860870>
+            wireql::NamedField<14624936443175169884>
+            wireql::NamedField<628021283683842752>
+note: required by a bound in `__wireql_named`
+ --> tests/ui/obj_unknown_field.rs:3:17
+  |
+3 | #[derive(Clone, wireql::Object)]
+  |                 ^^^^^^^^^^^^^^ required by this bound in `__wireql_named`
+  = note: this error originates in the derive macro `wireql::Object` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: a member of type `std::string::String` cannot back this field of `wireql_example::schema::User`
+ --> tests/ui/obj_unknown_field.rs:4:15
+  |
+4 | #[wireql(on = schema::User)]
+  |               ^^^^^^^^^^^^ the type does not match the schema type
+  |
+  = help: the trait `wireql::PlainAs<std::string::String, 16837019032135081453>` is not implemented for `wireql_example::schema::User`
+  = note: the Rust type must match the schema type (`T?` is `Option<T>`, `[T]` is `Vec<T>`)
+  = help: `wireql_example::schema::User` implements trait `wireql::PlainAs<T, NAME>`:
+            wireql::PlainAs<Option<std::string::String>, 1311787414694181895>
+            wireql::PlainAs<T, 14624936443175169884>
+            wireql::PlainAs<std::string::String, 14176396743819860870>
+            wireql::PlainAs<u64, 628021283683842752>
+            wireql::PlainAs<wireql_example::schema::Role, 11770417248060584889>
+note: required by a bound in `__wireql_plain`
+ --> tests/ui/obj_unknown_field.rs:3:17
+  |
+3 | #[derive(Clone, wireql::Object)]
+  |                 ^^^^^^^^^^^^^^ required by this bound in `__wireql_plain`
+  = note: this error originates in the derive macro `wireql::Object` (in Nightly builds, run with -Z macro-backtrace for more info)

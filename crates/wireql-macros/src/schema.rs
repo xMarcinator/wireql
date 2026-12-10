@@ -130,6 +130,10 @@ fn structure(out: &mut String, s: &ItemStruct) -> Result<()> {
     let Fields::Named(fields) = &s.fields else {
         return Err(Error::new(s.ident.span(), "a schema struct needs named fields"));
     };
+    if let Some(attr) = s.attrs.iter().find(|a| a.path().is_ident("input")) {
+        attr.meta.require_path_only()?;
+        return input(out, s, fields);
+    }
     match s.ident.to_string().as_str() {
         "Query" => out.push_str("query {\n"),
         "Mutation" => out.push_str("mutation {\n"),
@@ -173,6 +177,24 @@ fn structure(out: &mut String, s: &ItemStruct) -> Result<()> {
             ty => ty,
         };
         let _ = writeln!(out, " {}", wql_type(ty)?);
+    }
+    out.push_str("}\n\n");
+    Ok(())
+}
+
+/// `#[input] struct NewPost { .. }`: a struct-shaped argument value.
+fn input(out: &mut String, s: &ItemStruct, fields: &syn::FieldsNamed) -> Result<()> {
+    let _ = writeln!(out, "input {} {{", s.ident);
+    for f in &fields.named {
+        let ident = f.ident.as_ref().expect("named field");
+        if matches!(f.ty, Type::BareFn(_)) {
+            return Err(Error::new(f.ty.span(), "an input field cannot take arguments"));
+        }
+        let _ = write!(out, "  {}: {} {}", id(&f.attrs, ident.span(), "field")?, ident.unraw(), wql_type(&f.ty)?);
+        if let Some(value) = default(&f.attrs)? {
+            let _ = write!(out, " = {value}");
+        }
+        out.push('\n');
     }
     out.push_str("}\n\n");
     Ok(())

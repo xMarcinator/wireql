@@ -1,0 +1,65 @@
+{
+  "name": "wireql schema",
+  "scopeName": "source.wql",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#declaration" },
+    { "include": "#root" },
+    { "include": "#body" }
+  ],
+  "repository": {
+    "comment": { "name": "comment.line.double-slash.wql", "match": "//.*$" },
+    "declaration": {
+      "match": "\\b(struct|enum|union|input)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.wql" },
+        "2": { "name": "entity.name.type.wql" }
+      }
+    },
+    "root": { "name": "keyword.declaration.wql", "match": "\\b(query|mutation|struct|enum|union|input)\\b" },
+    "body": {
+      "patterns": [
+        { "include": "#comment" },
+        {
+          "comment": "`1: name` — the id that goes on the wire, and the field, argument or value it names",
+          "match": "\\b(\\d+)\\s*(:)\\s*([a-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "constant.numeric.id.wql" },
+            "2": { "name": "punctuation.separator.wql" },
+            "3": { "name": "variable.other.member.wql" }
+          }
+        },
+        {
+          "comment": "`1: Name` — a union variant, or a field with a capitalised name",
+          "match": "\\b(\\d+)\\s*(:)\\s*([A-Z][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "constant.numeric.id.wql" },
+            "2": { "name": "punctuation.separator.wql" },
+            "3": { "name": "entity.name.type.wql" }
+          }
+        },
+        {
+          "name": "string.quoted.double.wql",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [{ "name": "constant.character.escape.wql", "match": "\\\\." }]
+        },
+        { "name": "support.type.primitive.wql", "match": "\\b(bool|i32|i64|u32|u64|f32|f64|string|bytes)\\b" },
+        { "name": "constant.language.wql", "match": "\\b(true|false|null)\\b" },
+        { "name": "constant.numeric.wql", "match": "-?\\b\\d[\\d.]*" },
+        { "name": "entity.name.type.wql", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" },
+        {
+          "comment": "what is left after `=` is an enum value",
+          "match": "(=)\\s*(?!(?:true|false|null)\\b)([a-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.operator.assignment.wql" },
+            "2": { "name": "variable.other.enummember.wql" }
+          }
+        },
+        { "name": "keyword.operator.nullable.wql", "match": "\\?" },
+        { "name": "keyword.operator.assignment.wql", "match": "=" },
+        { "name": "punctuation.separator.wql", "match": "[:,]" }
+      ]
+    }
+  }
+}

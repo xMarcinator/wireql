@@ -3,7 +3,7 @@
 //! Everything typed here comes from the `blog-api` package, whose schema is
 //! written in Rust.
 
-use blog_api::{mutation, post, query, search_result, server, user, User};
+use blog_api::{mutation, post, query, search_result, server, user, NewPost, User};
 use blog_app::Backend;
 use wireql::Select;
 
@@ -62,7 +62,7 @@ async fn main() -> Result<(), wireql::Error> {
     }
 
     // 4. A mutation.
-    let op = blog_api::mutation(mutation::create_post(2, "Hello", (post::id(), post::author(user::name()))).body("First!"));
+    let op = blog_api::mutation(mutation::create_post(NewPost::new(2, "Hello").body("First!"), (post::id(), post::author(user::name()))));
     let response = server::execute(&backend, &op.encode()?).await;
     let (id, author) = op.decode(&response)?.data;
     println!("\n{}", op.to_text()?);

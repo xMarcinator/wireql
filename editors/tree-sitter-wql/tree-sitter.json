@@ -1,0 +1,16 @@
+{
+  "grammars": [
+    {
+      "name": "wql",
+      "camelcase": "Wql",
+      "scope": "source.wql",
+      "path": ".",
+      "file-types": ["wql"],
+      "highlights": "queries/highlights.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "description": "tree-sitter grammar for wireql schema files (.wql)"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "tree-sitter-wql",
+  "version": "0.1.0",
+  "description": "tree-sitter grammar for wireql schema files (.wql)",
+  "private": true,
+  "main": "grammar.js",
+  "scripts": {
+    "generate": "tree-sitter generate",
+    "test": "tree-sitter test",
+    "check": "node check-repo-schemas.js"
+  },
+  "devDependencies": {
+    "tree-sitter-cli": "^0.25.0"
+  }
+}

@@ -24,7 +24,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use wireql_schema::{Error, Field, Kind, Result, Scalar, Schema, Struct, Type, MUTATION_ROOT, QUERY_ROOT};
+use wireql_schema::{Error, Field, Input, Kind, Literal, Result, Scalar, Schema, Struct, Type, MUTATION_ROOT, QUERY_ROOT};
 
 /// Code generation options.
 #[derive(Debug, Clone)]
@@ -65,7 +65,7 @@ impl Config {
             gen_client(&mut o, &schema);
         }
         if self.server {
-            gen_server(&mut o, &schema);
+            gen_server(&mut o, &schema, self.client);
         }
         Ok(o)
     }
@@ -96,6 +96,13 @@ pub fn compile(path: impl AsRef<Path>) -> Result<()> {
 }
 
 // ---------------------------------------------------------------- names
+
+/// The number that stands for a field name in `wireql::NamedField`.
+/// FNV-1a over the snake_case name.
+#[doc(hidden)]
+pub fn field_hash(name: &str) -> u64 {
+    snake(name).bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3))
+}
 
 /// `createPost` / `SearchResult` -> `create_post` / `search_result`.
 #[doc(hidden)]
@@ -165,6 +172,7 @@ fn rust_type(s: &Schema, ty: &Type, composite: &dyn Fn(&Kind) -> String) -> Stri
     let inner = match &ty.kind {
         Kind::Scalar(sc) => scalar(*sc).to_string(),
         Kind::Enum(e) => format!("super::{}", s.enums[*e].name),
+        Kind::Input(i) => format!("super::{}", s.inputs[*i].name),
         Kind::List(item) => format!("::std::vec::Vec<{}>", rust_type(s, item, composite)),
         kind => composite(kind),
     };
@@ -186,6 +194,7 @@ fn schema_type(s: &Schema, ty: &Type) -> String {
         Kind::Enum(e) => s.enums[*e].name.clone(),
         Kind::Struct(i) => s.structs[*i].name.clone(),
         Kind::Union(u) => s.unions[*u].name.clone(),
+        Kind::Input(i) => s.inputs[*i].name.clone(),
         Kind::List(item) => format!("[{}]", schema_type(s, item)),
     };
     if ty.nullable {
@@ -246,6 +255,121 @@ pub fn schema() -> &'static wireql::Schema {{
 }}\n"
         );
     }
+
+    for def in &s.inputs {
+        gen_input(o, s, def);
+    }
+}
+
+/// A schema default as a Rust expression of the field's type, at the root.
+fn literal_expr(s: &Schema, lit: &Literal, ty: &Type) -> String {
+    let inner = match (lit, &ty.kind) {
+        (Literal::Null, _) => return "::std::option::Option::None".to_string(),
+        (Literal::Bool(b), _) => b.to_string(),
+        (Literal::Int(n), _) => n.to_string(),
+        (Literal::UInt(n), _) => n.to_string(),
+        (Literal::Float(f), Kind::Scalar(Scalar::F32)) => format!("{f:?}f32"),
+        (Literal::Float(f), _) => format!("{f:?}f64"),
+        (Literal::Str(text), _) => format!("::std::string::String::from({text:?})"),
+        (Literal::Enum(id), Kind::Enum(e)) => {
+            let def = &s.enums[*e];
+            format!("{}::{}", def.name, pascal(def.value_name(*id).expect("validated by the parser")))
+        }
+        (Literal::Enum(_), _) => unreachable!("enum defaults only fit enum types"),
+    };
+    if ty.nullable {
+        format!("::std::option::Option::Some({inner})")
+    } else {
+        inner
+    }
+}
+
+/// An input: one struct shared by client and server.
+fn gen_input(o: &mut String, s: &Schema, def: &Input) {
+    const STRING: &str = "::std::string::String";
+    let name = &def.name;
+    let mut fields: Vec<&wireql_schema::Arg> = def.fields.iter().collect();
+    fields.sort_by_key(|f| f.id);
+    // `leaf_type` renders paths for use inside a module; this is the root.
+    let ty = |t: &Type| leaf_type(s, t).replace("super::", "");
+    let setter = |t: &Type| {
+        if is_plain_string(t) {
+            (format!("impl ::std::convert::Into<{STRING}>"), "::std::convert::Into::into(value)")
+        } else if t.nullable {
+            // Takes the value itself or an `Option` of it.
+            (format!("impl ::std::convert::Into<{}>", ty(t)), "::std::convert::Into::into(value)")
+        } else {
+            (ty(t), "value")
+        }
+    };
+
+    let _ = writeln!(o, "/// Schema input `{name}`. Build it with [`{name}::new`], then set optional fields.\n#[derive(Debug, Clone, PartialEq)]\npub struct {name} {{");
+    for f in &fields {
+        let _ = writeln!(o, "    /// `{}`: `{}`\n    pub {}: {},", f.name, schema_type(s, &f.ty), module(&f.name), ty(&f.ty));
+    }
+    let _ = writeln!(o, "}}\n\n{ALLOW}\nimpl {name} {{");
+
+    let required: Vec<_> = fields.iter().filter(|f| f.is_required()).collect();
+    let params: Vec<String> = required.iter().map(|f| format!("{}: {}", module(&f.name), setter(&f.ty).0)).collect();
+    let _ = writeln!(o, "    /// The required fields; the others start at their defaults.\n    pub fn new({}) -> Self {{\n        {name} {{", params.join(", "));
+    for f in &fields {
+        let field = module(&f.name);
+        let init = match (&f.default, f.is_required()) {
+            (_, true) if is_plain_string(&f.ty) => format!("::std::convert::Into::into({field})"),
+            (_, true) => field.clone(),
+            (Some(lit), _) => literal_expr(s, lit, &f.ty),
+            (None, _) => "::std::option::Option::None".to_string(),
+        };
+        let _ = writeln!(o, "            {field}: {init},");
+    }
+    let _ = writeln!(o, "        }}\n    }}");
+    for f in fields.iter().filter(|f| !f.is_required()) {
+        let field = module(&f.name);
+        let (param, value) = setter(&f.ty);
+        let _ = writeln!(
+            o,
+            "\n    /// Field `{}`: `{}`\n    pub fn {field}(mut self, value: {param}) -> Self {{\n        self.{field} = {value};\n        self\n    }}",
+            f.name,
+            schema_type(s, &f.ty)
+        );
+    }
+    let _ = writeln!(o, "}}\n");
+
+    let _ = writeln!(o, "impl wireql::ToValue for {name} {{\n    fn to_value(&self) -> wireql::Value {{\n        wireql::Value::Input(::std::vec![");
+    for f in &fields {
+        let _ = writeln!(o, "            ({}, wireql::ToValue::to_value(&self.{})),", f.id, module(&f.name));
+    }
+    let _ = writeln!(o, "        ])\n    }}\n}}\n");
+
+    let _ = writeln!(
+        o,
+        "{ALLOW}\nimpl wireql::FromValue for {name} {{
+    fn from_value(v: wireql::Value) -> ::std::result::Result<Self, wireql::Error> {{
+        let wireql::Value::Input(pairs) = v else {{
+            return ::std::result::Result::Err(wireql::Error(format!(\"expected input {name}, found {{v:?}}\")));
+        }};"
+    );
+    for f in &fields {
+        let _ = writeln!(o, "        let mut f{}: ::std::option::Option<{}> = ::std::option::Option::None;", f.id, ty(&f.ty));
+    }
+    let _ = writeln!(o, "        for (id, v) in pairs {{\n            match id {{");
+    for f in &fields {
+        let _ = writeln!(o, "                {0} => f{0} = ::std::option::Option::Some(wireql::FromValue::from_value(v)?),", f.id);
+    }
+    let _ = writeln!(o, "                _ => {{}}\n            }}\n        }}\n        ::std::result::Result::Ok({name} {{");
+    for f in &fields {
+        let field = module(&f.name);
+        let value = match (&f.default, f.is_required()) {
+            (_, true) => format!(
+                "f{}.ok_or_else(|| wireql::Error(::std::string::String::from(\"input {name} is missing field {}\")))?",
+                f.id, f.name
+            ),
+            (Some(lit), _) => format!("f{}.unwrap_or_else(|| {})", f.id, literal_expr(s, lit, &f.ty)),
+            (None, _) => format!("f{}.unwrap_or(::std::option::Option::None)", f.id),
+        };
+        let _ = writeln!(o, "            {field}: {value},");
+    }
+    let _ = writeln!(o, "        }})\n    }}\n}}\n");
 }
 
 // ---------------------------------------------------------------- client
@@ -584,23 +708,23 @@ fn gen_client_field(o: &mut String, s: &Schema, def: &Struct, f: &Field) {
 
 /// Rust type of a field on the server. `me` is `Self` inside the trait and
 /// `R` inside the adapter.
-fn server_type(s: &Schema, ty: &Type, me: &str) -> String {
+fn server_type(s: &Schema, ty: &Type, me: &str, of: &str) -> String {
     rust_type(s, ty, &|kind| match kind {
         Kind::Struct(i) => format!("{me}::{}", s.structs[*i].name),
-        Kind::Union(u) => format!("{}<{me}>", s.unions[*u].name),
+        Kind::Union(u) => format!("{}{of}<{me}>", s.unions[*u].name),
         _ => unreachable!(),
     })
 }
 
 /// The expression that turns a resolver's return value `e` into `wireql::Out`.
-fn server_out(s: &Schema, ty: &Type, e: &str) -> String {
+fn server_out(s: &Schema, ty: &Type, e: &str, union: &str) -> String {
     if ty.is_leaf() {
         return format!("wireql::Out::Value(wireql::ToValue::to_value(&{e}))");
     }
     let inner = |e: &str| match &ty.kind {
-        Kind::List(item) => format!("wireql::Out::List({e}.into_iter().map(|x| {}).collect())", server_out(s, item, "x")),
+        Kind::List(item) => format!("wireql::Out::List({e}.into_iter().map(|x| {}).collect())", server_out(s, item, "x", union)),
         Kind::Struct(_) => format!("wireql::Out::Object(::std::boxed::Box::new({e}))"),
-        Kind::Union(u) => format!("{}::<R>::into_out({e})", s.unions[*u].name),
+        Kind::Union(u) => format!("{}{union}::into_out({e})", s.unions[*u].name),
         _ => unreachable!(),
     };
     if ty.nullable {
@@ -617,7 +741,7 @@ fn method_name(def: &Struct, f: &Field) -> String {
     format!("{}_{}", snake(&def.name), snake(&f.name))
 }
 
-fn gen_server(o: &mut String, s: &Schema) {
+fn gen_server(o: &mut String, s: &Schema, client: bool) {
     let _ = writeln!(o, "/// Server side: implement [`server::Resolvers`] and call [`server::execute`].\n{ALLOW}\npub mod server {{");
     const RESULT: &str = "::std::result::Result";
     const STRING: &str = "::std::string::String";
@@ -657,7 +781,7 @@ fn gen_server(o: &mut String, s: &Schema) {
                 schema_type(s, &f.ty),
                 method_name(def, f),
                 params.join(", "),
-                server_type(s, &f.ty, "Self")
+                server_type(s, &f.ty, "Self", "")
             );
         }
     }
@@ -720,7 +844,7 @@ fn gen_server(o: &mut String, s: &Schema) {
                 call.push(format!("a{n}"));
             }
             let _ = writeln!(o, "                    let value = self.0.{}({}).await?;", method_name(def, f), call.join(", "));
-            let _ = writeln!(o, "                    {RESULT}::Ok({})", server_out(s, &f.ty, "value"));
+            let _ = writeln!(o, "                    {RESULT}::Ok({})", server_out(s, &f.ty, "value", "::<R>"));
             let _ = writeln!(o, "                }}");
         }
     }
@@ -731,7 +855,180 @@ fn gen_server(o: &mut String, s: &Schema) {
             }})
         }}
     }}
-}}"
+"
+    );
+    gen_typed_server(o, s, client);
+    let _ = writeln!(o, "}}");
+}
+
+/// The per-type resolver API: one marker per field, `Types` to name the
+/// value behind each struct, and `execute_with`.
+fn gen_typed_server(o: &mut String, s: &Schema, client: bool) {
+    const RESULT: &str = "::std::result::Result";
+    const STRING: &str = "::std::string::String";
+    let roots: Vec<&Struct> = s.structs.iter().enumerate().filter(|(i, _)| s.is_root(*i)).map(|(_, d)| d).collect();
+
+    let _ = writeln!(
+        o,
+        "    /// Names the Rust type behind each schema struct. Implement it on your
+    /// context type: the value every resolver receives as `ctx`.
+    ///
+    /// Each type needs a resolver for every field of its struct, from
+    /// `#[derive(wireql::Object)]` or a `#[wireql::resolvers]` block.
+    pub trait Types: ::std::marker::Sized + ::std::marker::Send + ::std::marker::Sync + 'static {{"
+    );
+    for (i, def) in s.structs.iter().enumerate() {
+        if !s.is_root(i) {
+            let _ = writeln!(o, "        /// The value behind schema struct `{0}`.\n        type {0}: {0}Fields<Self>;", def.name);
+        }
+    }
+    let _ = writeln!(o, "    }}\n");
+
+    // The type that stands for a schema struct in `on = ..`: the client's
+    // struct when there is one.
+    if !client {
+        let _ = writeln!(o, "    /// Stand-ins for the schema structs, for `on = ..` in the resolver macros.\n    pub mod on {{");
+        for def in &s.structs {
+            let _ = writeln!(o, "        pub enum {} {{}}", def.name);
+        }
+        let _ = writeln!(o, "    }}\n");
+    }
+    let on = |name: &str| if client { format!("super::{name}") } else { format!("on::{name}") };
+
+    for def in &s.structs {
+        let m = module(&def.name);
+        let me = on(&def.name);
+        let mut named = String::new();
+        let mut bounds = Vec::new();
+        for f in &def.fields {
+            let hash = field_hash(&f.name);
+            let args = if f.args.is_empty() {
+                "()".to_string()
+            } else {
+                let name = format!("{}{}Args", def.name, pascal(&f.name));
+                let _ = writeln!(o, "    /// The arguments of `{}.{}`.\n    pub struct {name} {{", def.name, f.name);
+                for a in &f.args {
+                    let _ = writeln!(o, "        pub {}: {},", module(&a.name), leaf_type(s, &a.ty));
+                }
+                let _ = writeln!(o, "    }}\n");
+                name
+            };
+            let _ = writeln!(
+                o,
+                "    impl<C: Types> wireql::FieldSpec<C, {hash}> for {me} {{\n        type Args = {args};\n        type Out = {};\n    }}",
+                server_type(s, &f.ty, "C", "Of")
+            );
+            let _ = writeln!(o, "    impl wireql::NamedField<{hash}> for {me} {{}}");
+            if f.ty.is_leaf() {
+                let _ = writeln!(o, "    impl wireql::PlainAs<{}, {hash}> for {me} {{}}", leaf_type(s, &f.ty));
+            } else {
+                let _ = writeln!(o, "    impl<T> wireql::PlainAs<T, {hash}> for {me} {{}}");
+            }
+            // A named trait per field, so a missing resolver is reported by name.
+            let trait_name = pascal(&f.name);
+            let _ = writeln!(
+                named,
+                "        /// Has a resolver for `{0}.{1}`: `{2}`.
+        pub trait {trait_name}<C: super::Types>: wireql::ResolveField<super::{me}, C, {hash}> {{}}
+        impl<C: super::Types, T: wireql::ResolveField<super::{me}, C, {hash}>> {trait_name}<C> for T {{}}",
+                def.name,
+                f.name,
+                schema_type(s, &f.ty)
+            );
+            bounds.push(format!("{m}::{trait_name}<C>"));
+        }
+        let _ = writeln!(o, "    /// One trait per field of `{}`.\n    pub mod {m} {{\n{named}    }}\n", def.name);
+        let bounds = bounds.join(" + ");
+        let _ = writeln!(
+            o,
+            "    /// A resolver for every field of `{0}`.
+    pub trait {0}Fields<C: Types>: {bounds} {{}}
+    impl<C: Types, T: {bounds}> {0}Fields<C> for T {{}}\n",
+            def.name
+        );
+    }
+
+    for u in &s.unions {
+        let _ = writeln!(o, "    /// A value of schema union `{0}`, for [`Types`]-based resolvers.\n    pub enum {0}Of<C: Types> {{", u.name);
+        for (_, st) in &u.variants {
+            let _ = writeln!(o, "        {0}(C::{0}),", s.structs[*st].name);
+        }
+        let _ = writeln!(o, "    }}\n\n    impl<C: Types> {}Of<C> {{\n        fn into_out(self) -> wireql::Out {{\n            match self {{", u.name);
+        for (vid, st) in &u.variants {
+            let _ = writeln!(o, "                Self::{}(x) => wireql::Out::Union({vid}, ::std::boxed::Box::new(x)),", s.structs[*st].name);
+        }
+        let _ = writeln!(o, "            }}\n        }}\n    }}\n");
+    }
+
+    let root_bounds: String = roots.iter().map(|d| format!(" + {}Fields<C>", d.name)).collect();
+    let _ = writeln!(
+        o,
+        "    /// Decode a request, resolve it with per-type resolvers and encode the
+    /// response. `ctx` is handed to every resolver.
+    pub async fn execute_with<C: Types{root_bounds}>(ctx: &C, request: &[u8]) -> ::std::vec::Vec<u8> {{
+        let adapter = TypedAdapter(ctx);
+        wireql::execute(super::schema(), &adapter, request).await
+    }}
+
+    struct TypedAdapter<'c, C>(&'c C);
+
+    impl<'c, C: Types{root_bounds}> wireql::Resolver for TypedAdapter<'c, C> {{
+        fn resolve<'a>(
+            &'a self,
+            struct_index: usize,
+            field_id: u32,
+            parent: &'a (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
+            args: ::std::vec::Vec<wireql::Value>,
+        ) -> wireql::BoxFuture<'a, {RESULT}<wireql::Out, {STRING}>> {{
+            ::std::boxed::Box::pin(async move {{
+            let mut args = args.into_iter();
+            match (struct_index, field_id) {{"
+    );
+    for (i, def) in s.structs.iter().enumerate() {
+        for f in &def.fields {
+            let _ = writeln!(o, "                ({i}, {}) => {{", f.id);
+            let owner = if s.is_root(i) {
+                let _ = writeln!(o, "                    let parent = self.0;");
+                "C".to_string()
+            } else {
+                let _ = writeln!(
+                    o,
+                    "                    let parent = parent.downcast_ref::<C::{}>().expect(\"wireql: parent value has the wrong type\");",
+                    def.name
+                );
+                format!("C::{}", def.name)
+            };
+            if f.args.is_empty() {
+                let _ = writeln!(o, "                    let field_args = ();");
+            } else {
+                let _ = writeln!(o, "                    let field_args = {}{}Args {{", def.name, pascal(&f.name));
+                for a in &f.args {
+                    let _ = writeln!(
+                        o,
+                        "                        {}: <{} as wireql::FromValue>::from_value(args.next().expect(\"wireql: missing argument\")).map_err(|e| e.to_string())?,",
+                        module(&a.name),
+                        leaf_type(s, &a.ty)
+                    );
+                }
+                let _ = writeln!(o, "                    }};");
+            }
+            let _ = writeln!(
+                o,
+                "                    let value = <{owner} as wireql::ResolveField<{}, C, {}>>::resolve(parent, self.0, field_args).await?;",
+                on(&def.name),
+                field_hash(&f.name)
+            );
+            let _ = writeln!(o, "                    {RESULT}::Ok({})", server_out(s, &f.ty, "value", "Of::<C>"));
+            let _ = writeln!(o, "                }}");
+        }
+    }
+    let _ = writeln!(
+        o,
+        "                _ => {RESULT}::Err(format!(\"no resolver for struct {{struct_index}} field {{field_id}}\")),
+            }}
+            }})
+        }}
+    }}"
     );
 }
 

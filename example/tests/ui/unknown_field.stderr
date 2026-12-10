@@ -1,0 +1,11 @@
+error[E0599]: no associated function or constant named `__nickname` found for struct `wireql_example::schema::User` in the current scope
+ --> tests/ui/unknown_field.rs:7:5
+  |
+7 |     nickname: String,
+  |     ^^^^^^^^ associated function or constant not found in `wireql_example::schema::User`
+  |
+help: there is an associated function `__name` with a similar name
+  |
+7 -     nickname: String,
+7 +     __name: String,
+  |

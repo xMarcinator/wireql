@@ -145,7 +145,7 @@ fn write_selection(
             w.varint(f.args.len() as u64);
             for (id, v) in &f.args {
                 w.varint(*id as u64);
-                write_leaf(w, &fd.arg(*id).expect("checked").ty, v)?;
+                write_leaf(schema, w, &fd.arg(*id).expect("checked").ty, v)?;
             }
         }
         match (fd.ty.base(), &f.sub) {
@@ -203,7 +203,7 @@ fn read_selection(
                 let Some(ad) = fd.arg(aid) else {
                     bail!("`{}.{}` has no argument with id {aid}", def.name, fd.name);
                 };
-                args.push((aid, read_leaf(r, &ad.ty)?));
+                args.push((aid, read_leaf(schema, r, &ad.ty)?));
             }
         }
         check_args(schema, def, fd, &args)?;
@@ -298,6 +298,25 @@ fn text_value(schema: &Schema, ty: &Type, v: &Value, out: &mut String) {
                 text_value(schema, item, x, out);
             }
             out.push(']');
+            Ok(())
+        }
+        (Value::Input(pairs), Kind::Input(i)) => {
+            out.push('{');
+            for (n, (id, x)) in pairs.iter().enumerate() {
+                if n > 0 {
+                    out.push_str(", ");
+                }
+                match schema.inputs[*i].field(*id) {
+                    Some(fd) => {
+                        let _ = write!(out, "{}: ", fd.name);
+                        text_value(schema, &fd.ty, x, out);
+                    }
+                    None => {
+                        let _ = write!(out, "#{id}: {x:?}");
+                    }
+                }
+            }
+            out.push('}');
             Ok(())
         }
         (other, _) => write!(out, "{other:?}"),

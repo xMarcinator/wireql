@@ -1,0 +1,24 @@
+[package]
+name = "wireql-http"
+description = "HTTP transport for wireql: an axum router and a reqwest client"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["server", "client"]
+server = ["dep:axum"]
+client = ["dep:reqwest", "dep:wireql-client", "dep:wireql-core"]
+
+[dependencies]
+axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio"] }
+reqwest = { version = "0.12", optional = true, default-features = false }
+wireql-client = { workspace = true, optional = true }
+wireql-core = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio.workspace = true
+wireql-example = { path = "../../example" }
+
+[dev-dependencies.reqwest]
+version = "0.12"
+default-features = false

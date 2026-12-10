@@ -1,0 +1,18 @@
+error[E0308]: mismatched types
+ --> tests/ui/res_wrong_arg_type.rs:7:45
+  |
+7 |     async fn posts(&self, first: String) -> Result<Vec<PostRow>, String> {
+  |                                             ^^^^^^
+  |                                             |
+  |                                             expected `String`, found `u32`
+  |                                             arguments to this function are incorrect
+  |
+note: method defined here
+ --> tests/ui/res_wrong_arg_type.rs:7:14
+  |
+7 |     async fn posts(&self, first: String) -> Result<Vec<PostRow>, String> {
+  |              ^^^^^        -------------
+help: try using a conversion method
+  |
+7 |     async fn posts(&self, first: String) -> Result.to_string()<Vec<PostRow>, String> {
+  |                                                   ++++++++++++

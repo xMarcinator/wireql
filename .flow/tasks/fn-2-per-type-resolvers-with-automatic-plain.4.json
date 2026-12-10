@@ -1,0 +1,17 @@
+{
+  "assignee": null,
+  "claim_note": "",
+  "claimed_at": null,
+  "created_at": "2026-12-10T18:42:16.986000Z",
+  "depends_on": [
+    "fn-2-per-type-resolvers-with-automatic-plain.2",
+    "fn-2-per-type-resolvers-with-automatic-plain.3"
+  ],
+  "id": "fn-2-per-type-resolvers-with-automatic-plain.4",
+  "priority": null,
+  "spec": "fn-2-per-type-resolvers-with-automatic-plain",
+  "spec_path": ".flow/tasks/fn-2-per-type-resolvers-with-automatic-plain.4.md",
+  "status": "todo",
+  "title": "Move the schema-first example to per-type resolvers and document it",
+  "updated_at": "2026-12-10T18:42:16.986000Z"
+}
