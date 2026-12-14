@@ -21,7 +21,7 @@ async fn main() -> std::io::Result<()> {
         let backend = queries.clone();
         async move { server::execute_with(&*backend, &request).await }
     })
-    .subscriptions(move |request: Vec<u8>| server::subscribe_with(streams.clone(), &request))
+    .socket(move |request: Vec<u8>| server::subscribe_with(streams.clone(), &request))
     .router();
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;

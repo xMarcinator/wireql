@@ -18,19 +18,38 @@
 //! ```
 //!
 //! Subscriptions go over a WebSocket on the same path, never over a
-//! long-running HTTP response. One socket carries one subscription: the
-//! client sends the request as a binary message, the server sends one
-//! binary message per event, each a wireql response. Either side ends it
-//! by closing the socket.
+//! long-running HTTP response. One socket is all a client needs: it
+//! carries any number of subscriptions, queries and mutations at the same
+//! time, each under an id the client picks.
 //!
 //! ```ignore
 //! let app = wireql_http::Endpoint::new(handler)
-//!     .subscriptions(move |bytes| schema::server::subscribe_with(backend.clone(), &bytes))
+//!     .socket(move |bytes| schema::server::subscribe_with(backend.clone(), &bytes))
 //!     .router();
 //!
-//! let mut posts = client.subscribe(&schema::subscription(subscription::post_created(post::title()))).await?;
+//! let socket = client.connect().await?;
+//! let mut posts = socket.subscribe(&schema::subscription(subscription::post_created(post::title())))?;
+//! let reply = socket.send(&schema::query(query::user(1, user::name()))).await?;
 //! while let Some(event) = posts.next().await { .. }
 //! ```
+//!
+//! # Socket messages
+//!
+//! Every WebSocket message is binary: `kind:u8  id:u32 (big-endian)  payload`.
+//!
+//! | From | Kind | Payload | Meaning |
+//! |---|---|---|---|
+//! | client | 0 start | a wireql request | run it under this id |
+//! | client | 1 stop | none | end the operation with this id |
+//! | server | 0 next | a wireql response | one answer: the reply to a query or mutation, or one event |
+//! | server | 1 complete | none | no more answers for this id; it can be used again |
+//!
+//! A query or mutation gets one `next` and a `complete`. A subscription
+//! gets a `next` per event, and a `complete` if its events end. After
+//! `stop` the server sends nothing more for the id, not even `complete`.
+//! Operations run independently: answers arrive as they are ready, in any
+//! order across ids. A message the server cannot read, or a `start` with
+//! an id that is running, closes the socket with code 1008.
 //!
 //! HTTP status codes describe the transport only. A request that reaches the
 //! handler is answered with 200, also when wireql rejects it: that failure
@@ -41,6 +60,36 @@ pub const PATH: &str = "/wireql";
 
 /// The content type of requests and responses.
 pub const CONTENT_TYPE: &str = "application/wireql";
+
+/// How many operations one socket may have running at once. A `start`
+/// beyond it closes the socket.
+pub const MAX_SOCKET_OPERATIONS: usize = 1024;
+
+#[cfg(any(feature = "server", feature = "client"))]
+mod frame {
+    /// Client to server: run the request in the payload under this id.
+    pub const START: u8 = 0;
+    /// Client to server: end the operation with this id.
+    pub const STOP: u8 = 1;
+    /// Server to client: one response for this id.
+    pub const NEXT: u8 = 0;
+    /// Server to client: no more responses for this id.
+    pub const COMPLETE: u8 = 1;
+
+    pub fn write(kind: u8, id: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(5 + payload.len());
+        out.push(kind);
+        out.extend_from_slice(&id.to_be_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    pub fn read(message: &[u8]) -> Option<(u8, u32, &[u8])> {
+        let (kind, rest) = message.split_first()?;
+        let (id, payload) = rest.split_first_chunk::<4>()?;
+        Some((*kind, u32::from_be_bytes(*id), payload))
+    }
+}
 
 /// The largest request body accepted by [`router`]: 1 MiB.
 pub const DEFAULT_BODY_LIMIT: usize = 1024 * 1024;
@@ -55,9 +104,11 @@ mod server {
     use std::sync::Arc;
 
     use axum::body::Bytes;
-    use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+    use std::collections::HashMap;
+
+    use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
     use futures_util::future::{select, Either};
-    use futures_util::stream::{Stream, StreamExt};
+    use futures_util::stream::{self, AbortHandle, Abortable, SelectAll, Stream, StreamExt};
     use futures_util::SinkExt;
     use axum::extract::rejection::BytesRejection;
     use axum::extract::DefaultBodyLimit;
@@ -66,7 +117,7 @@ mod server {
     use axum::routing::post;
     use axum::Router;
 
-    use super::{CONTENT_TYPE, DEFAULT_BODY_LIMIT, PATH};
+    use super::{frame, CONTENT_TYPE, DEFAULT_BODY_LIMIT, MAX_SOCKET_OPERATIONS, PATH};
 
     type Handler = Arc<dyn Fn(Vec<u8>) -> Pin<Box<dyn Future<Output = Vec<u8>> + Send>> + Send + Sync>;
     type Subscriber = Arc<dyn Fn(Vec<u8>) -> Pin<Box<dyn Stream<Item = Vec<u8>> + Send>> + Send + Sync>;
@@ -91,21 +142,26 @@ mod server {
             Endpoint { handler: Arc::new(move |body| Box::pin(handler(body))), subscriptions: None, max_body: DEFAULT_BODY_LIMIT }
         }
 
-        /// Serve subscriptions over WebSocket: `GET /wireql` upgrades, the
-        /// client's first binary message is the request, and `subscribe`
-        /// turns it into the stream of responses, sent one per message.
-        /// The stream is dropped when the client closes the socket; the
-        /// socket is closed when the stream ends.
+        /// Serve a WebSocket on `GET /wireql`: the one connection a client
+        /// needs for subscriptions, and for queries and mutations too if it
+        /// likes. `run` turns a request into its stream of responses, as
+        /// the generated `server::subscribe_with` does: many for a
+        /// subscription, one for anything else.
+        ///
+        /// A socket runs any number of operations at once (up to
+        /// [`MAX_SOCKET_OPERATIONS`]); see the crate documentation for the
+        /// messages. An operation's stream is dropped when the client stops
+        /// it or the socket closes.
         ///
         /// Without this there is no WebSocket route. A subscription sent
         /// by POST always goes to the handler and gets its one answer: a
         /// failure.
-        pub fn subscriptions<F, S>(mut self, subscribe: F) -> Self
+        pub fn socket<F, S>(mut self, run: F) -> Self
         where
             F: Fn(Vec<u8>) -> S + Send + Sync + 'static,
             S: Stream<Item = Vec<u8>> + Send + 'static,
         {
-            self.subscriptions = Some(Arc::new(move |body| Box::pin(subscribe(body))));
+            self.subscriptions = Some(Arc::new(move |body| Box::pin(run(body))));
             self
         }
 
@@ -151,42 +207,9 @@ mod server {
         }
     }
 
-    /// One subscription on one socket.
-    async fn serve_socket(socket: WebSocket, subscribe: Subscriber) {
-        let (mut sender, mut receiver) = socket.split();
-        // The request is the first binary message. Pings are answered by axum.
-        let request = loop {
-            match receiver.next().await {
-                Some(Ok(Message::Binary(request))) => break request.to_vec(),
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                // Text, a close, or a broken connection: nothing to serve.
-                _ => return,
-            }
-        };
-        let mut events = subscribe(request);
-        loop {
-            match select(events.next(), receiver.next()).await {
-                Either::Left((Some(event), _)) => {
-                    if sender.send(Message::Binary(event.into())).await.is_err() {
-                        return;
-                    }
-                }
-                // The events are over: say goodbye.
-                Either::Left((None, _)) => {
-                    let _ = sender.send(Message::Close(None)).await;
-                    return;
-                }
-                Either::Right((Some(Ok(Message::Ping(_) | Message::Pong(_))), _)) => {}
-                // The client closed, vanished, or sent something else: stop.
-                // Dropping `events` ends the subscription.
-                Either::Right(_) => return,
-            }
-        }
-    }
-
     /// A router with `POST /wireql`, answering with whatever `handler`
     /// returns for the request body. Merge it into a larger axum app or
-    /// serve it as it is.
+    /// serve it as it is. [`Endpoint`] has the options.
     ///
     /// | Status | When |
     /// |---|---|
@@ -199,7 +222,7 @@ mod server {
         F: Fn(Vec<u8>) -> Fut + Clone + Send + Sync + 'static,
         Fut: Future<Output = Vec<u8>> + Send + 'static,
     {
-        router_with_limit(handler, DEFAULT_BODY_LIMIT)
+        Endpoint::new(handler).router()
     }
 
     /// Like [`router`], accepting request bodies up to `max_body` bytes.
@@ -209,6 +232,94 @@ mod server {
         Fut: Future<Output = Vec<u8>> + Send + 'static,
     {
         Endpoint::new(handler).body_limit(max_body).router()
+    }
+
+    /// What a running operation yields: `(id, generation, response)`, and
+    /// at its end `(id, generation, None)`.
+    type Answers = Pin<Box<dyn Stream<Item = (u32, u64, Option<Vec<u8>>)> + Send>>;
+
+    /// One socket, many operations.
+    async fn serve_socket(socket: WebSocket, run: Subscriber) {
+        let (mut sender, mut receiver) = socket.split();
+        let mut running: SelectAll<Answers> = SelectAll::new();
+        // Which operation holds each id. The generation tells a finished
+        // operation from a newer one that took over its id.
+        let mut ids: HashMap<u32, (u64, AbortHandle)> = HashMap::new();
+        let mut generation = 0u64;
+
+        let refuse = |reason: &'static str| Message::Close(Some(CloseFrame { code: 1008, reason: reason.into() }));
+        loop {
+            let incoming = if running.is_empty() {
+                Either::Right(receiver.next().await)
+            } else {
+                match select(running.next(), receiver.next()).await {
+                    Either::Left((answer, _)) => Either::Left(answer),
+                    Either::Right((message, _)) => Either::Right(message),
+                }
+            };
+            let reply = match incoming {
+                Either::Left(Some((id, of, answer))) => {
+                    // Stopped, or the id is in other hands: say nothing.
+                    if ids.get(&id).is_none_or(|(current, _)| *current != of) {
+                        continue;
+                    }
+                    match answer {
+                        Some(response) => frame::write(frame::NEXT, id, &response),
+                        None => {
+                            ids.remove(&id);
+                            frame::write(frame::COMPLETE, id, &[])
+                        }
+                    }
+                }
+                Either::Left(None) => continue,
+                Either::Right(Some(Ok(Message::Binary(message)))) => {
+                    match frame::read(&message) {
+                        Some((frame::START, id, request)) => {
+                            if ids.contains_key(&id) {
+                                let _ = sender.send(refuse("an operation with this id is running")).await;
+                                return;
+                            }
+                            if ids.len() >= MAX_SOCKET_OPERATIONS {
+                                let _ = sender.send(refuse("too many operations on one socket")).await;
+                                return;
+                            }
+                            generation += 1;
+                            let of = generation;
+                            let (handle, registration) = AbortHandle::new_pair();
+                            let answers = Abortable::new(run(request.to_vec()), registration)
+                                .map(move |response| (id, of, Some(response)))
+                                .chain(stream::once(async move { (id, of, None) }));
+                            running.push(Box::pin(answers));
+                            ids.insert(id, (of, handle));
+                        }
+                        Some((frame::STOP, id, _)) => {
+                            // Aborting drops the operation's stream. An id
+                            // that is not running is fine: it may just have
+                            // completed.
+                            if let Some((_, handle)) = ids.remove(&id) {
+                                handle.abort();
+                            }
+                        }
+                        _ => {
+                            let _ = sender.send(refuse("not a wireql socket message")).await;
+                            return;
+                        }
+                    }
+                    continue;
+                }
+                // Pings are answered by axum.
+                Either::Right(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+                Either::Right(Some(Ok(Message::Text(_)))) => {
+                    let _ = sender.send(refuse("wireql socket messages are binary")).await;
+                    return;
+                }
+                // Closed or broken: dropping `running` ends every operation.
+                Either::Right(_) => return,
+            };
+            if sender.send(Message::Binary(reply.into())).await.is_err() {
+                return;
+            }
+        }
     }
 }
 
@@ -221,10 +332,15 @@ mod client {
 
     use wireql_client::{FieldSet, Operation, Reply};
 
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
     use futures_util::{SinkExt, StreamExt};
+    use tokio::sync::mpsc;
     use tokio_tungstenite::tungstenite::{self, Message};
 
-    use super::CONTENT_TYPE;
+    use super::{frame, CONTENT_TYPE};
 
     /// Why [`Client::send`] produced no reply.
     #[derive(Debug)]
@@ -291,28 +407,32 @@ mod client {
     }
 
     impl Client {
-        /// Start a subscription, over a WebSocket to the same address
-        /// (`http://` becomes `ws://`). Read the events with
-        /// [`Subscription::next`]. Dropping the subscription closes the
-        /// socket, which ends it on the server.
-        pub async fn subscribe<'a, On, S: FieldSet<On>>(
-            &self,
-            op: &'a Operation<On, S>,
-        ) -> Result<Subscription<'a, On, S>, Error> {
-            let request = op.encode().map_err(Error::Encode)?;
+        /// Open the WebSocket to the same address (`http://` becomes
+        /// `ws://`). One [`Socket`] serves any number of operations.
+        pub async fn connect(&self) -> Result<Socket, Error> {
             let url = match self.url.split_once("://") {
                 Some(("http", rest)) => format!("ws://{rest}"),
                 Some(("https", rest)) => format!("wss://{rest}"),
                 _ => self.url.clone(),
             };
-            let (mut socket, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| match e {
+            let (stream, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| match e {
                 // The server answered, but not with an upgrade: for example
-                // 405 from an endpoint without subscriptions.
+                // 405 from an endpoint without a socket.
                 tungstenite::Error::Http(response) => Error::Status(response.status().as_u16()),
                 other => Error::Connect(other.to_string()),
             })?;
-            socket.send(Message::Binary(request.into())).await.map_err(|e| Error::Connect(e.to_string()))?;
-            Ok(Subscription { op, socket })
+            let (commands, inbox) = mpsc::unbounded_channel();
+            tokio::spawn(run_socket(stream, inbox));
+            Ok(Socket { commands, next_id: Arc::new(AtomicU32::new(1)) })
+        }
+
+        /// Start one subscription on a socket of its own. For more than
+        /// one, [`Client::connect`] once and use the [`Socket`].
+        pub async fn subscribe<'a, On, S: FieldSet<On>>(
+            &self,
+            op: &'a Operation<On, S>,
+        ) -> Result<Subscription<'a, On, S>, Error> {
+            self.connect().await?.subscribe(op)
         }
     }
 
@@ -325,31 +445,140 @@ mod client {
         }
     }
 
-    /// A running subscription, from [`Client::subscribe`].
+    type WebSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+    /// What an operation receives: responses, or why there will be none.
+    type Answers = mpsc::UnboundedSender<Result<Vec<u8>, String>>;
+
+    enum Command {
+        Start { id: u32, request: Vec<u8>, answers: Answers },
+        Stop { id: u32 },
+    }
+
+    /// One WebSocket to the server, for any number of operations at once:
+    /// subscriptions, and queries and mutations too. From
+    /// [`Client::connect`].
+    ///
+    /// Cloning is cheap; clones share the connection. It closes when the
+    /// socket, its clones and every subscription started on it are dropped.
+    #[derive(Clone)]
+    pub struct Socket {
+        commands: mpsc::UnboundedSender<Command>,
+        next_id: Arc<AtomicU32>,
+    }
+
+    impl Socket {
+        /// Start a subscription. Read the events with
+        /// [`Subscription::next`]; dropping it stops the subscription on
+        /// the server and leaves the socket open.
+        ///
+        /// Returns as soon as the request is on its way. A failure to
+        /// start is the first thing `next` yields.
+        pub fn subscribe<'a, On, S: FieldSet<On>>(&self, op: &'a Operation<On, S>) -> Result<Subscription<'a, On, S>, Error> {
+            let request = op.encode().map_err(Error::Encode)?;
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let (answers, inbox) = mpsc::unbounded_channel();
+            self.commands
+                .send(Command::Start { id, request, answers })
+                .map_err(|_| Error::Connect("the socket is closed".into()))?;
+            Ok(Subscription { op, id, inbox, commands: self.commands.clone() })
+        }
+
+        /// Send a query or mutation over the socket and wait for its
+        /// reply. Other operations on the socket carry on meanwhile.
+        pub async fn send<On, S: FieldSet<On>>(&self, op: &Operation<On, S>) -> Result<Reply<S::Out>, Error> {
+            match self.subscribe(op)?.next().await {
+                Some(reply) => reply,
+                None => Err(Error::Connect("the server completed the operation without an answer".into())),
+            }
+        }
+    }
+
+    /// The task behind a [`Socket`]: sends what the handles ask for and
+    /// hands each answer to the operation it belongs to.
+    async fn run_socket(mut stream: WebSocket, mut commands: mpsc::UnboundedReceiver<Command>) {
+        let mut open: HashMap<u32, Answers> = HashMap::new();
+        let failure = loop {
+            tokio::select! {
+                command = commands.recv() => {
+                    let message = match command {
+                        Some(Command::Start { id, request, answers }) => {
+                            open.insert(id, answers);
+                            frame::write(frame::START, id, &request)
+                        }
+                        // Nothing to stop once the server has completed it.
+                        Some(Command::Stop { id }) => match open.remove(&id) {
+                            Some(_) => frame::write(frame::STOP, id, &[]),
+                            None => continue,
+                        },
+                        // Every handle is gone.
+                        None => {
+                            let _ = stream.close(None).await;
+                            return;
+                        }
+                    };
+                    if let Err(e) = stream.send(Message::Binary(message.into())).await {
+                        break e.to_string();
+                    }
+                }
+                message = stream.next() => match message {
+                    Some(Ok(Message::Binary(message))) => match frame::read(&message) {
+                        Some((frame::NEXT, id, response)) => {
+                            if let Some(answers) = open.get(&id) {
+                                let _ = answers.send(Ok(response.to_vec()));
+                            }
+                        }
+                        // Dropping the sender ends the operation's inbox.
+                        Some((frame::COMPLETE, id, _)) => {
+                            open.remove(&id);
+                        }
+                        _ => break "the server sent a message this client does not understand".to_string(),
+                    },
+                    Some(Ok(Message::Close(Some(close)))) if !close.reason.is_empty() => {
+                        break format!("the server closed the socket: {}", close.reason)
+                    }
+                    Some(Ok(Message::Close(_))) | None => break "the server closed the socket".to_string(),
+                    // Pings are answered by the stream itself.
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) => break e.to_string(),
+                },
+            }
+        };
+        // Tell everything still waiting, then let go: later calls on the
+        // handles find the socket closed.
+        for answers in open.into_values() {
+            let _ = answers.send(Err(failure.clone()));
+        }
+    }
+
+    /// A running subscription, from [`Socket::subscribe`] or
+    /// [`Client::subscribe`]. Dropping it stops it on the server.
     pub struct Subscription<'a, On, S> {
         op: &'a Operation<On, S>,
-        socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+        id: u32,
+        inbox: mpsc::UnboundedReceiver<Result<Vec<u8>, String>>,
+        commands: mpsc::UnboundedSender<Command>,
     }
 
     impl<On, S: FieldSet<On>> Subscription<'_, On, S> {
-        /// Wait for the next event. `None` when the server has ended the
-        /// stream.
+        /// Wait for the next event. `None` when the server has completed
+        /// the subscription.
         ///
         /// `Err(Error::Request)` is a failure the server reported: one
         /// event that failed, after which more can arrive, or a
-        /// subscription that could not start, after which the stream ends.
-        /// After `Error::Connect` the connection is broken.
+        /// subscription that could not start, after which it completes.
+        /// `Err(Error::Connect)` means the socket broke; it is the last
+        /// item.
         pub async fn next(&mut self) -> Option<Result<Reply<S::Out>, Error>> {
-            loop {
-                match self.socket.next().await? {
-                    Ok(Message::Binary(event)) => return Some(decode(self.op, &event)),
-                    Ok(Message::Close(_)) => return None,
-                    // Pings are answered by the socket itself.
-                    Ok(_) => continue,
-                    Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => return None,
-                    Err(e) => return Some(Err(Error::Connect(e.to_string()))),
-                }
-            }
+            Some(match self.inbox.recv().await? {
+                Ok(response) => decode(self.op, &response),
+                Err(reason) => Err(Error::Connect(reason)),
+            })
+        }
+    }
+
+    impl<On, S> Drop for Subscription<'_, On, S> {
+        fn drop(&mut self) {
+            let _ = self.commands.send(Command::Stop { id: self.id });
         }
     }
 
@@ -367,4 +596,4 @@ mod client {
 }
 
 #[cfg(feature = "client")]
-pub use client::{Client, Error, Subscription};
+pub use client::{Client, Error, Socket, Subscription};

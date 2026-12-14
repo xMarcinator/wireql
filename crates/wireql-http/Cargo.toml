@@ -21,6 +21,8 @@ wireql-core = { workspace = true, optional = true }
 [dev-dependencies]
 tokio.workspace = true
 wireql-example = { path = "../../example" }
+wireql.workspace = true
+tokio-tungstenite = "0.29"
 futures-util = "0.3"
 
 [dev-dependencies.reqwest]

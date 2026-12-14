@@ -45,7 +45,7 @@ let op = schema::query(query::user(1, UserCard::select()));
 | `wireql-client` | Typed selectors and `Operation` (encode request, decode response) |
 | `wireql-server` | Executor: runs a decoded request against resolvers, concurrently |
 | `wireql-loader` | Batches the lookups that nested resolvers make |
-| `wireql-http` | HTTP transport: an axum router and a reqwest client; subscriptions over WebSocket |
+| `wireql-http` | HTTP transport: an axum router and a reqwest client, plus a WebSocket for subscriptions and everything else |
 | `wireql-lsp` | Language server for `.wql` files |
 | `wireql-codegen` | Generates Rust from a schema, for use in `build.rs` |
 | `wireql-macros` | `#[derive(Select)]`, `#[derive(Object)]`, `#[wireql::resolvers]` and `#[wireql::schema]` (schema defined in Rust) |
@@ -453,28 +453,46 @@ unreachable), `Error::Status(code)`, `Error::Body` (not a wireql response) and
 `Error::Request` (the server ran the request and it failed as a whole). Field
 errors are not failures: they arrive in `reply.errors` next to the data.
 
-### Subscriptions: WebSocket
+### WebSocket: subscriptions, and anything else
 
 Subscriptions never use a long-running HTTP response. They go over a
-WebSocket on the same path:
+WebSocket on the same path, and one socket is all a client needs: it carries
+any number of subscriptions, queries and mutations at the same time.
 
 ```rust
 let app = wireql_http::Endpoint::new(handler)   // POST, as above
-    .subscriptions(move |request: Vec<u8>| server::subscribe_with(backend.clone(), &request))
+    .socket(move |request: Vec<u8>| server::subscribe_with(backend.clone(), &request))
     .router();
 
-let op = schema::subscription(subscription::post_created(post::title()));
-let mut created = client.subscribe(&op).await?;  // ws://127.0.0.1:4000/wireql
+let socket = client.connect().await?;            // ws://127.0.0.1:4000/wireql
+let watch = schema::subscription(subscription::post_created(post::title()));
+let mut created = socket.subscribe(&watch)?;
+let reply = socket.send(&schema::mutation(mutation::create_post(new, post::id()))).await?;
 while let Some(event) = created.next().await {
     println!("{}", event?.data);
 }
 ```
 
-- One socket carries one subscription. The client's first binary message is the request; every binary message from the server is one response.
-- The server closes the socket when the events end. The client ends a subscription by closing the socket (dropping the `Subscription`), which drops the event stream on the server.
-- A request that is not a subscription is answered with one message and a close.
-- A subscription sent by POST gets one answer at once: a failure. An endpoint built without `.subscriptions(..)` has no WebSocket route and answers the upgrade with 405, which `Client::subscribe` reports as `Error::Status(405)`.
-- There is no message saying "subscribed", and no keep-alive beyond WebSocket pings from whatever sits in between. An event that happens before the server has started listening is missed.
+- `Socket` is cheap to clone and its clones share the connection. `socket.send` is `client.send` over the socket; `socket.subscribe` starts a stream of replies.
+- Dropping a `Subscription` stops it on the server and leaves the socket open. The socket closes when it, its clones and its subscriptions are all dropped.
+- `client.subscribe(&op)` is the short form for one subscription on a socket of its own.
+- Operations run independently, so replies arrive as they are ready. Mutations sent on a socket are not ordered among themselves; wait for one reply before sending the next where order matters.
+- A subscription sent by POST gets one answer at once: a failure. An endpoint built without `.socket(..)` has no WebSocket route and answers the upgrade with 405, which `connect` reports as `Error::Status(405)`.
+
+Every WebSocket message is binary: `kind:u8  id:u32 (big-endian)  payload`.
+
+| From | Kind | Payload | Meaning |
+|---|---|---|---|
+| client | 0 start | a wireql request | run it under this id |
+| client | 1 stop | none | end the operation with this id |
+| server | 0 next | a wireql response | one answer: a reply, or one event |
+| server | 1 complete | none | no more answers for this id; it can be used again |
+
+- The client picks the ids. A query or mutation gets one `next` and a `complete`; a subscription a `next` per event, and a `complete` if its events end.
+- After `stop` the server says nothing more about the id, not even `complete`.
+- A failed or invalid request is a `next` with a failure response, like over POST. A message the server cannot read, a `start` with an id that is running, or more than 1024 operations at once closes the socket with code 1008 and a reason.
+- There is no message saying "subscribed". The server does start an operation before it reads the next message from the same socket, so a subscription whose resolver registers its listener without waiting sees the events caused by later messages on that socket. Across connections there is no such order.
+- No keep-alive beyond WebSocket pings.
 
 No TLS, authentication or compression: put the router behind whatever
 provides those. The client is built without TLS support, so it speaks plain
@@ -542,8 +560,8 @@ further space.
 
 A subscription request (op 2) has exactly one field in its root selection.
 Each event is a Response to that request, in the format above. How the
-responses are delimited is the transport's business: over WebSocket, one
-message each.
+responses are delimited is the transport's business: see the WebSocket
+messages under HTTP transport.
 
 ### Text form
 
@@ -581,7 +599,7 @@ over the network, and there is no text endpoint.
 
 ## Not done yet
 
-- Several subscriptions on one WebSocket, and a "subscribed" acknowledgement.
+- A "subscribed" acknowledgement on the socket.
 - Authorization helpers. A resolver can refuse by returning `Err`, but the HTTP handler receives only the request bytes, so a per-request identity (from a header) does not reach the resolvers yet.
 
 ## Try it
