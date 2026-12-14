@@ -54,8 +54,8 @@ fn positions_count_utf16_units() {
 
 #[test]
 fn top_level_offers_item_keywords() {
-    assert_eq!(labels("|"), ["struct", "enum", "union", "input", "query", "mutation"]);
-    assert_eq!(labels("struct A { 1: x u32 }\nst|").len(), 6);
+    assert_eq!(labels("|"), ["struct", "enum", "union", "input", "query", "mutation", "subscription"]);
+    assert_eq!(labels("struct A { 1: x u32 }\nst|").len(), 7);
     // After the keyword comes a new name.
     assert!(labels("struct |").is_empty());
 }

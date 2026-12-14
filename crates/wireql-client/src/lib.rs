@@ -226,7 +226,7 @@ pub struct Reply<T> {
     pub errors: Vec<FieldError>,
 }
 
-/// A typed query or mutation, ready to encode. Keep it around to decode the
+/// A typed query, mutation or subscription, ready to encode. Keep it around to decode the
 /// response: the response layout is defined by the request.
 pub struct Operation<On, S> {
     schema: &'static Schema,

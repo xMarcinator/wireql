@@ -450,6 +450,10 @@
           "named": true
         },
         {
+          "type": "subscription_definition",
+          "named": true
+        },
+        {
           "type": "union_definition",
           "named": true
         }
@@ -495,6 +499,22 @@
         "types": [
           {
             "type": "type_identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "subscription_definition",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "field_list",
             "named": true
           }
         ]
@@ -668,6 +688,10 @@
   },
   {
     "type": "struct",
+    "named": false
+  },
+  {
+    "type": "subscription",
     "named": false
   },
   {

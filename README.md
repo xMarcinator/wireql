@@ -45,7 +45,7 @@ let op = schema::query(query::user(1, UserCard::select()));
 | `wireql-client` | Typed selectors and `Operation` (encode request, decode response) |
 | `wireql-server` | Executor: runs a decoded request against resolvers, concurrently |
 | `wireql-loader` | Batches the lookups that nested resolvers make |
-| `wireql-http` | HTTP transport: an axum router and a reqwest client |
+| `wireql-http` | HTTP transport: an axum router and a reqwest client; subscriptions over WebSocket |
 | `wireql-lsp` | Language server for `.wql` files |
 | `wireql-codegen` | Generates Rust from a schema, for use in `build.rs` |
 | `wireql-macros` | `#[derive(Select)]`, `#[derive(Object)]`, `#[wireql::resolvers]` and `#[wireql::schema]` (schema defined in Rust) |
@@ -94,7 +94,7 @@ pub mod api {
         #[id(2)] Post(Post),
     }
 
-    // `Query` and `Mutation` are the roots.
+    // `Query`, `Mutation` and `Subscription` are the roots.
     pub struct Query {
         #[id(1)] user: fn(#[id(1)] id: u64) -> Option<User>,
         #[id(2)] search: fn(#[id(1)] text: String) -> Vec<SearchResult>,
@@ -177,6 +177,10 @@ input NewPost {                       // a struct that is sent as an argument
 mutation {
   1: createPost(1: post NewPost) Post
 }
+
+subscription {                        // each field is a stream of its type
+  1: postCreated(1: authorId u64?) Post
+}
 ```
 
 - Scalars: `bool i32 i64 u32 u64 f32 f64 string bytes`.
@@ -196,6 +200,7 @@ For each struct the generator emits a module with one function per field.
 | `user(id u64) User?` | `query::user(1, sel)` | `Option<Sel::Out>` |
 | `search(..) [SearchResult]` | `query::search("x", search_result::on(user_sel, post_sel))` | `Vec<search_result::Out<..>>` |
 | `createPost(post NewPost) Post` | `mutation::create_post(NewPost::new(1, "Hi").body("text"), sel)` | `Sel::Out` |
+| `postCreated(authorId u64?) Post` | `subscription::post_created(sel).author_id(Some(2))` | `Sel::Out`, once per event |
 
 - Required arguments are function parameters; optional ones are chained setters.
 - An input is a generated struct, the same one the server's resolver receives: required fields go into `new`, optional ones are setters, and all fields are public.
@@ -295,6 +300,34 @@ All of it is checked when the server compiles:
 | a member's type differs from the schema type | at the member's type |
 | a method's return type differs from the field's type | at the return type |
 | an argument the schema does not have, or of another type | at the argument |
+
+### Subscriptions
+
+A field of the `subscription` root is a stream. Its resolver returns
+`wireql::EventStream<T>`, where `T` is what a query field of the same type
+would return; `wireql::events(..)` boxes any `Send + 'static` stream of
+`Result<T, String>`:
+
+```rust
+#[wireql::resolvers(on = schema::Subscription, ctx = Backend)]
+impl Backend {
+    async fn post_created(&self, author_id: Option<u64>) -> Result<EventStream<PostRow>, String> {
+        let created = self.created.subscribe(); // a tokio broadcast channel, for example
+        Ok(wireql::events(stream::unfold(created, |mut created| async move {
+            created.recv().await.ok().map(|post| (Ok(post), created))
+        })))
+    }
+}
+```
+
+`server::subscribe_with(Arc<ctx>, request)` runs it and gives a stream of
+encoded responses, one per event:
+
+- A subscription selects exactly one root field. Every event is a normal response to that request, so the client decodes each with the same typed operation.
+- Each event is completed like a query result: nested fields (`Post.author`) are resolved per event, through the same resolvers and loaders.
+- An event that fails gives a response with errors, and the stream goes on. A subscription that cannot start gives one failure response. The stream ends when the events end; dropping it drops the event stream.
+- Any other request gets its one response from `subscribe_with` too. `execute_with` refuses a subscription.
+- With the single-trait style the method returns the same `EventStream` and the entry point is `server::subscribe`. Without generated code: `wireql::subscribe(schema, resolver, request)` and `Out::Stream`.
 
 ### One trait for everything
 
@@ -412,7 +445,7 @@ HTTP statuses describe the transport only:
 |---|---|
 | 200 | the handler ran. A request wireql rejects is still 200: the failure is in the body |
 | 405 | the method is not POST |
-| 413 | the body exceeds the limit: 1 MiB, or what `router_with_limit` was given |
+| 413 | the body exceeds the limit: 1 MiB, or what `router_with_limit` / `Endpoint::body_limit` was given |
 | 415 | the content type is not `application/wireql` |
 
 `Client::send` keeps the failures apart: `Error::Connect` (server
@@ -420,9 +453,32 @@ unreachable), `Error::Status(code)`, `Error::Body` (not a wireql response) and
 `Error::Request` (the server ran the request and it failed as a whole). Field
 errors are not failures: they arrive in `reply.errors` next to the data.
 
+### Subscriptions: WebSocket
+
+Subscriptions never use a long-running HTTP response. They go over a
+WebSocket on the same path:
+
+```rust
+let app = wireql_http::Endpoint::new(handler)   // POST, as above
+    .subscriptions(move |request: Vec<u8>| server::subscribe_with(backend.clone(), &request))
+    .router();
+
+let op = schema::subscription(subscription::post_created(post::title()));
+let mut created = client.subscribe(&op).await?;  // ws://127.0.0.1:4000/wireql
+while let Some(event) = created.next().await {
+    println!("{}", event?.data);
+}
+```
+
+- One socket carries one subscription. The client's first binary message is the request; every binary message from the server is one response.
+- The server closes the socket when the events end. The client ends a subscription by closing the socket (dropping the `Subscription`), which drops the event stream on the server.
+- A request that is not a subscription is answered with one message and a close.
+- A subscription sent by POST gets one answer at once: a failure. An endpoint built without `.subscriptions(..)` has no WebSocket route and answers the upgrade with 405, which `Client::subscribe` reports as `Error::Status(405)`.
+- There is no message saying "subscribed", and no keep-alive beyond WebSocket pings from whatever sits in between. An event that happens before the server has started listening is missed.
+
 No TLS, authentication or compression: put the router behind whatever
 provides those. The client is built without TLS support, so it speaks plain
-`http://` only.
+`http://` and `ws://` only.
 
 ## Wire format (version 1)
 
@@ -432,7 +488,7 @@ Floats are little-endian fixed width. Strings and bytes are length-prefixed.
 ### Request
 
 ```
-Request   := version:u8 (=1)  op:u8 (0 query, 1 mutation)  Selection
+Request   := version:u8 (=1)  op:u8 (0 query, 1 mutation, 2 subscription)  Selection
 Selection := count  Field*
 Field     := fieldId  [Args]  [Selection | UnionSel]
 Args      := count  (argId  Value)*          only if the field declares arguments
@@ -482,6 +538,41 @@ further space.
   `Unknown` case for values added later.
 - Removing a field makes the server reject requests that select it.
 
+### Subscriptions
+
+A subscription request (op 2) has exactly one field in its root selection.
+Each event is a Response to that request, in the format above. How the
+responses are delimited is the transport's business: over WebSocket, one
+message each.
+
+### Text form
+
+Requests have a text form, for logs, tests and tools. `to_text` prints it
+and `Request::parse(schema, text)` reads it back into the same request:
+
+```
+query { user(id: 1) { name posts(first: 2) { title } } }
+query { search(text: "rust") { on User { name } on Post { title tags } } }
+mutation { createPost(post: {authorId: 1, title: "Hi", tags: ["a"]}) { id } }
+subscription { postCreated(authorId: null) { title } }
+```
+
+- Fields, arguments, input fields, union variants and enum values go by name. Bytes are `0x` and hex digits.
+- Commas are optional, whitespace is free, `//` starts a comment.
+- A value is read by the type the schema gives it, so `1` can be an `i32`, a `u64` or an `f64`.
+- Errors carry a line and column. A parsed request has passed every check a binary one does.
+
+`Response::to_text(schema, request)` prints a response with field names, and
+error paths as `user.posts[0].title`:
+
+```
+{ user: { name: "Ada", email: null, posts: [{ title: "Why Rust" }] } }
+error at user.email: email is private
+```
+
+The text form is a convenience on top of the binary one: nothing sends it
+over the network, and there is no text endpoint.
+
 ### Limits enforced when decoding
 
 - Selections nest at most 64 levels deep.
@@ -490,8 +581,8 @@ further space.
 
 ## Not done yet
 
-- Subscriptions and streamed responses.
-- A parser for the text form of requests (printing exists, for logs).
+- Several subscriptions on one WebSocket, and a "subscribed" acknowledgement.
+- Authorization helpers. A resolver can refuse by returning `Err`, but the HTTP handler receives only the request bytes, so a per-request identity (from a header) does not reach the resolvers yet.
 
 ## Try it
 

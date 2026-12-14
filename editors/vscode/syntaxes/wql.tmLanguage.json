@@ -16,7 +16,7 @@
         "2": { "name": "entity.name.type.wql" }
       }
     },
-    "root": { "name": "keyword.declaration.wql", "match": "\\b(query|mutation|struct|enum|union|input)\\b" },
+    "root": { "name": "keyword.declaration.wql", "match": "\\b(query|mutation|subscription|struct|enum|union|input)\\b" },
     "body": {
       "patterns": [
         { "include": "#comment" },

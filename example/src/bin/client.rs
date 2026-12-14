@@ -6,7 +6,7 @@
 use std::process::ExitCode;
 
 use wireql::Select;
-use wireql_example::schema::{self, mutation, post, query, search_result, user, NewPost, Role};
+use wireql_example::schema::{self, mutation, post, query, search_result, subscription, user, NewPost, Role};
 use wireql_http::Client;
 
 #[derive(Debug, Select)]
@@ -50,9 +50,21 @@ async fn run(client: &Client) -> Result<(), wireql_http::Error> {
         println!("field error at {:?}: {}", error.path, error.message);
     }
 
+    // A subscription: a WebSocket that delivers one reply per event.
+    let watch = schema::subscription(subscription::post_created((post::title(), post::author(user::name()))));
+    let mut created = client.subscribe(&watch).await?;
+    // There is no message saying "subscribed": give the server a moment to
+    // start listening before causing the event.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
     let new = NewPost::new(2, "Sent over HTTP").tags(vec!["http".to_string()]);
     let (id, author) = client.send(&schema::mutation(mutation::create_post(new, (post::id(), post::author(user::name()))))).await?.data;
     println!("\ncreated post {id} by {author}");
+    if let Some(event) = created.next().await {
+        let (title, author) = event?.data;
+        println!("subscription saw: {title:?} by {author}");
+    }
+    drop(created); // closes the socket, which ends the subscription
 
     // A request the server refuses is an error of its own kind, not a broken connection.
     let nobody = NewPost::new(42, "No such author");

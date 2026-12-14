@@ -64,6 +64,15 @@ async fn main() -> Result<(), wireql::Error> {
         }
     }
 
+    // The same kind of request, written as text: handy for tools and tests.
+    // Parsing checks it against the schema and gives the same bytes.
+    let text = r#"query { user(id: 1) { name email posts(first: 1) { title } } }"#;
+    let parsed = wireql::Request::parse(schema::schema(), text)?;
+    let response = server::execute_with(&backend, &parsed.encode(schema::schema())?).await;
+    let response = wireql::Response::decode(schema::schema(), &parsed, &response)?;
+    println!("\ntext request    : {text}");
+    println!("text response   : {}", response.to_text(schema::schema(), &parsed)?);
+
     // Batching: the posts of every user, and the author of every post, are
     // one lookup each instead of one per row.
     backend.take_lookups();

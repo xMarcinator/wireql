@@ -9,3 +9,4 @@ publish = false
 blog-api = { path = "../api" }
 wireql.workspace = true
 tokio.workspace = true
+futures-util = "0.3"

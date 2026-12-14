@@ -137,6 +137,7 @@ fn structure(out: &mut String, s: &ItemStruct) -> Result<()> {
     match s.ident.to_string().as_str() {
         "Query" => out.push_str("query {\n"),
         "Mutation" => out.push_str("mutation {\n"),
+        "Subscription" => out.push_str("subscription {\n"),
         name => {
             let _ = writeln!(out, "struct {name} {{");
         }

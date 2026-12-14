@@ -61,6 +61,7 @@ async function main() {
   for (const [word, scope] of Object.entries(expected)) assert.strictEqual(scopeOf(line, word), scope, word);
 
   assert.strictEqual(scopeOf("query { 1: me User }", "query"), "keyword.declaration.wql");
+  assert.strictEqual(scopeOf("subscription { 1: joined User }", "subscription"), "keyword.declaration.wql");
   assert.strictEqual(scopeOf("union Hit { 1: User }", "User"), "entity.name.type.wql");
   assert.strictEqual(scopeOf("input F { 1: on bool = true }", "true"), "constant.language.wql");
   // A string does not run past its line, and `//` inside one is not a comment.

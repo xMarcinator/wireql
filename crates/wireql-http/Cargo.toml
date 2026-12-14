@@ -6,18 +6,22 @@ edition.workspace = true
 
 [features]
 default = ["server", "client"]
-server = ["dep:axum"]
-client = ["dep:reqwest", "dep:wireql-client", "dep:wireql-core"]
+server = ["dep:axum", "dep:futures-util"]
+client = ["dep:reqwest", "dep:wireql-client", "dep:wireql-core", "dep:tokio-tungstenite", "dep:tokio", "dep:futures-util"]
 
 [dependencies]
-axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio"] }
+axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio", "ws"] }
 reqwest = { version = "0.12", optional = true, default-features = false }
+futures-util = { version = "0.3", optional = true }
+tokio-tungstenite = { version = "0.29", optional = true }
+tokio = { workspace = true, optional = true }
 wireql-client = { workspace = true, optional = true }
 wireql-core = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio.workspace = true
 wireql-example = { path = "../../example" }
+futures-util = "0.3"
 
 [dev-dependencies.reqwest]
 version = "0.12"

@@ -2,7 +2,7 @@
 
 (comment) @comment
 
-["struct" "enum" "union" "input" "query" "mutation"] @keyword
+["struct" "enum" "union" "input" "query" "mutation" "subscription"] @keyword
 
 (scalar_type) @type.builtin
 (type_identifier) @type

@@ -52,6 +52,7 @@ enum Role { 1: admin  2: member }
 union Hit { 1: User, 2: Post }
 query { 1: user(1: id u64) User? }
 mutation { 1: rename(1: name string = "a \"b\"", 2: force bool = true, 3: note string? = null) u32 }
+subscription { 1: joined User }
 
 ---
 
@@ -110,7 +111,13 @@ mutation { 1: rename(1: name string = "a \"b\"", 2: force bool = true, 3: note s
             (nullable_type
               (scalar_type))
             (null)))
-        (scalar_type)))))
+        (scalar_type))))
+  (subscription_definition
+    (field_list
+      (field
+        (id)
+        (identifier)
+        (type_identifier)))))
 
 ==================
 input

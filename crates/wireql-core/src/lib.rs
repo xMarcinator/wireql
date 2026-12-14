@@ -5,6 +5,7 @@
 
 mod query;
 mod response;
+mod text;
 mod value;
 pub mod wire;
 

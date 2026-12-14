@@ -87,7 +87,7 @@ pub fn derive_select(input: TokenStream) -> TokenStream {
 ///         #[id(2)] #[default("")] body: String,
 ///     }
 ///
-///     // `Query` and `Mutation` are the roots.
+///     // `Query`, `Mutation` and `Subscription` are the roots.
 ///     pub struct Query {
 ///         #[id(1)] user: fn(#[id(1)] id: u64) -> Option<User>,
 ///     }

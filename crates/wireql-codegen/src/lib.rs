@@ -17,14 +17,14 @@
 //! * `schema()` – the parsed schema, embedded in the binary.
 //! * `enum Role` – a Rust enum with an `Unknown(u32)` variant for forward compatibility.
 //! * Client: `mod user` with one selector function per field (`user::name()`),
-//!   `mod search_result` with `on(..)`, and `query(..)` / `mutation(..)`.
+//!   `mod search_result` with `on(..)`, and `query(..)` / `mutation(..)` / `subscription(..)`.
 //! * Server: `mod server` with a `Resolvers` trait (one method per field)
 //!   and `server::execute`.
 
 use std::fmt::Write as _;
 use std::path::Path;
 
-use wireql_schema::{Error, Field, Input, Kind, Literal, Result, Scalar, Schema, Struct, Type, MUTATION_ROOT, QUERY_ROOT};
+use wireql_schema::{Error, Field, Input, Kind, Literal, Result, Scalar, Schema, Struct, Type, MUTATION_ROOT, QUERY_ROOT, SUBSCRIPTION_ROOT};
 
 /// Code generation options.
 #[derive(Debug, Clone)]
@@ -390,11 +390,14 @@ fn gen_client(o: &mut String, s: &Schema) {
     }
     o.push('\n');
 
-    for (root, name, op) in [(s.query, "query", "Query"), (s.mutation, "mutation", "Mutation")] {
+    for (root, name, op, marker) in [
+        (s.query, "query", "Query", QUERY_ROOT),
+        (s.mutation, "mutation", "Mutation", MUTATION_ROOT),
+        (s.subscription, "subscription", "Subscription", SUBSCRIPTION_ROOT),
+    ] {
         if root.is_none() {
             continue;
         }
-        let marker = if op == "Query" { QUERY_ROOT } else { MUTATION_ROOT };
         let _ = writeln!(
             o,
             "/// Build a typed {name} from a selection of [`{name}`] fields.
@@ -737,6 +740,26 @@ fn server_out(s: &Schema, ty: &Type, e: &str, union: &str) -> String {
     }
 }
 
+/// What a field's resolver returns: the field's type, or for a field of
+/// the subscription root a stream of it.
+fn field_out(s: &Schema, struct_index: usize, ty: &Type, me: &str, of: &str) -> String {
+    let value = server_type(s, ty, me, of);
+    if s.subscription == Some(struct_index) {
+        format!("wireql::EventStream<{value}>")
+    } else {
+        value
+    }
+}
+
+/// The expression that turns a resolver's return value `value` into `wireql::Out`.
+fn field_convert(s: &Schema, struct_index: usize, ty: &Type, union: &str) -> String {
+    if s.subscription == Some(struct_index) {
+        format!("wireql::Out::Stream(wireql::map_events(value, |event| {}))", server_out(s, ty, "event", union))
+    } else {
+        server_out(s, ty, "value", union)
+    }
+}
+
 fn method_name(def: &Struct, f: &Field) -> String {
     format!("{}_{}", snake(&def.name), snake(&f.name))
 }
@@ -781,7 +804,7 @@ fn gen_server(o: &mut String, s: &Schema, client: bool) {
                 schema_type(s, &f.ty),
                 method_name(def, f),
                 params.join(", "),
-                server_type(s, &f.ty, "Self", "")
+                field_out(s, i, &f.ty, "Self", "")
             );
         }
     }
@@ -809,9 +832,16 @@ fn gen_server(o: &mut String, s: &Schema, client: bool) {
         wireql::execute(super::schema(), &adapter, request).await
     }}
 
-    struct Adapter<'r, R>(&'r R);
+    /// Run a subscription: one encoded response per event. Any other
+    /// request is answered once, so a streaming transport can use this
+    /// for everything.
+    pub fn subscribe<R: Resolvers + 'static>(resolvers: ::std::sync::Arc<R>, request: &[u8]) -> wireql::BoxStream<'static, ::std::vec::Vec<u8>> {{
+        wireql::subscribe(super::schema(), Adapter(resolvers), request)
+    }}
 
-    impl<'r, R: Resolvers> wireql::Resolver for Adapter<'r, R> {{
+    struct Adapter<H>(H);
+
+    impl<R: Resolvers, H: ::std::ops::Deref<Target = R> + ::std::marker::Send + ::std::marker::Sync> wireql::Resolver for Adapter<H> {{
         fn resolve<'a>(
             &'a self,
             struct_index: usize,
@@ -844,7 +874,7 @@ fn gen_server(o: &mut String, s: &Schema, client: bool) {
                 call.push(format!("a{n}"));
             }
             let _ = writeln!(o, "                    let value = self.0.{}({}).await?;", method_name(def, f), call.join(", "));
-            let _ = writeln!(o, "                    {RESULT}::Ok({})", server_out(s, &f.ty, "value", "::<R>"));
+            let _ = writeln!(o, "                    {RESULT}::Ok({})", field_convert(s, i, &f.ty, "::<R>"));
             let _ = writeln!(o, "                }}");
         }
     }
@@ -895,7 +925,7 @@ fn gen_typed_server(o: &mut String, s: &Schema, client: bool) {
     }
     let on = |name: &str| if client { format!("super::{name}") } else { format!("on::{name}") };
 
-    for def in &s.structs {
+    for (i, def) in s.structs.iter().enumerate() {
         let m = module(&def.name);
         let me = on(&def.name);
         let mut named = String::new();
@@ -916,7 +946,7 @@ fn gen_typed_server(o: &mut String, s: &Schema, client: bool) {
             let _ = writeln!(
                 o,
                 "    impl<C: Types> wireql::FieldSpec<C, {hash}> for {me} {{\n        type Args = {args};\n        type Out = {};\n    }}",
-                server_type(s, &f.ty, "C", "Of")
+                field_out(s, i, &f.ty, "C", "Of")
             );
             let _ = writeln!(o, "    impl wireql::NamedField<{hash}> for {me} {{}}");
             if f.ty.is_leaf() {
@@ -970,9 +1000,16 @@ fn gen_typed_server(o: &mut String, s: &Schema, client: bool) {
         wireql::execute(super::schema(), &adapter, request).await
     }}
 
-    struct TypedAdapter<'c, C>(&'c C);
+    /// Run a subscription with per-type resolvers: one encoded response per
+    /// event. Any other request is answered once, so a streaming transport
+    /// can use this for everything.
+    pub fn subscribe_with<C: Types{root_bounds}>(ctx: ::std::sync::Arc<C>, request: &[u8]) -> wireql::BoxStream<'static, ::std::vec::Vec<u8>> {{
+        wireql::subscribe(super::schema(), TypedAdapter(ctx), request)
+    }}
 
-    impl<'c, C: Types{root_bounds}> wireql::Resolver for TypedAdapter<'c, C> {{
+    struct TypedAdapter<H>(H);
+
+    impl<C: Types{root_bounds}, H: ::std::ops::Deref<Target = C> + ::std::marker::Send + ::std::marker::Sync> wireql::Resolver for TypedAdapter<H> {{
         fn resolve<'a>(
             &'a self,
             struct_index: usize,
@@ -988,7 +1025,7 @@ fn gen_typed_server(o: &mut String, s: &Schema, client: bool) {
         for f in &def.fields {
             let _ = writeln!(o, "                ({i}, {}) => {{", f.id);
             let owner = if s.is_root(i) {
-                let _ = writeln!(o, "                    let parent = self.0;");
+                let _ = writeln!(o, "                    let parent: &C = &self.0;");
                 "C".to_string()
             } else {
                 let _ = writeln!(
@@ -1014,11 +1051,11 @@ fn gen_typed_server(o: &mut String, s: &Schema, client: bool) {
             }
             let _ = writeln!(
                 o,
-                "                    let value = <{owner} as wireql::ResolveField<{}, C, {}>>::resolve(parent, self.0, field_args).await?;",
+                "                    let value = <{owner} as wireql::ResolveField<{}, C, {}>>::resolve(parent, &self.0, field_args).await?;",
                 on(&def.name),
                 field_hash(&f.name)
             );
-            let _ = writeln!(o, "                    {RESULT}::Ok({})", server_out(s, &f.ty, "value", "Of::<C>"));
+            let _ = writeln!(o, "                    {RESULT}::Ok({})", field_convert(s, i, &f.ty, "Of::<C>"));
             let _ = writeln!(o, "                }}");
         }
     }

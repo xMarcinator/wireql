@@ -97,13 +97,14 @@ pub struct Completion {
     pub detail: String,
 }
 
-const ITEM_KEYWORDS: [(&str, &str); 6] = [
+const ITEM_KEYWORDS: [(&str, &str); 7] = [
     ("struct", "a type with fields"),
     ("enum", "a set of named values"),
     ("union", "one of several structs"),
     ("input", "a struct-shaped argument"),
     ("query", "the read root"),
     ("mutation", "the write root"),
+    ("subscription", "the root of streams"),
 ];
 
 const SCALARS: [&str; 9] = ["bool", "i32", "i64", "u32", "u64", "f32", "f64", "string", "bytes"];
@@ -249,7 +250,7 @@ fn target(text: &str, offset: usize) -> Option<(Span, Span)> {
         outline
             .decls
             .iter()
-            .find(|d| d.name == name && !matches!(d.kind, DeclKind::Query | DeclKind::Mutation))
+            .find(|d| d.name == name && !matches!(d.kind, DeclKind::Query | DeclKind::Mutation | DeclKind::Subscription))
             .map(|d| (d.name_span, d.span))
     };
     if let Some(reference) = outline.refs.iter().find(|r| r.span.contains(offset)) {

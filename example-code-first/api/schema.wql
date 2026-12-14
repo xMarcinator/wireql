@@ -40,3 +40,7 @@ input NewPost {
 mutation {
   1: create_post(1: post NewPost) Post
 }
+
+subscription {
+  1: countdown(1: from u32) u32
+}

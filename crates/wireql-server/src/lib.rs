@@ -11,14 +11,33 @@
 use std::any::Any;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use futures_util::future::join_all;
+use futures_util::stream::{self, Stream, StreamExt};
 use wireql_core::schema::{Field, Kind, Type};
 use wireql_core::{check_leaf, literal_value, FieldError, FieldSel, Op, Request, Response, Schema, Sub, Value};
 
 /// A boxed, `Send` future.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A boxed, `Send` stream.
+pub type BoxStream<'a, T> = Pin<Box<dyn Stream<Item = T> + Send + 'a>>;
+
+/// What the resolver of a subscription field returns: the events, each a
+/// value of the field's type or an error. Build one with [`events`].
+pub type EventStream<T> = BoxStream<'static, Result<T, String>>;
+
+/// Box a stream as an [`EventStream`].
+pub fn events<T>(stream: impl Stream<Item = Result<T, String>> + Send + 'static) -> EventStream<T> {
+    Box::pin(stream)
+}
+
+/// Convert the events of a stream. Used by generated code.
+#[doc(hidden)]
+pub fn map_events<T: 'static>(events: EventStream<T>, convert: impl Fn(T) -> Out + Send + 'static) -> EventStream<Out> {
+    Box::pin(events.map(move |event| event.map(&convert)))
+}
 
 /// The value behind a schema struct, as returned by a resolver.
 pub type Object = Box<dyn Any + Send + Sync>;
@@ -34,6 +53,9 @@ pub enum Out {
     Object(Object),
     /// A union: the variant id and the struct value.
     Union(u32, Object),
+    /// The events of a subscription field. Only valid for a field of the
+    /// `subscription { }` root, run through [`subscribe`].
+    Stream(EventStream<Out>),
 }
 
 pub trait Resolver: Sync {
@@ -50,6 +72,30 @@ pub trait Resolver: Sync {
         parent: &'a (dyn Any + Send + Sync),
         args: Vec<Value>,
     ) -> BoxFuture<'a, Result<Out, String>>;
+}
+
+impl<T: Resolver + ?Sized> Resolver for &T {
+    fn resolve<'a>(
+        &'a self,
+        struct_index: usize,
+        field_id: u32,
+        parent: &'a (dyn Any + Send + Sync),
+        args: Vec<Value>,
+    ) -> BoxFuture<'a, Result<Out, String>> {
+        (**self).resolve(struct_index, field_id, parent, args)
+    }
+}
+
+impl<T: Resolver + Send + ?Sized> Resolver for Arc<T> {
+    fn resolve<'a>(
+        &'a self,
+        struct_index: usize,
+        field_id: u32,
+        parent: &'a (dyn Any + Send + Sync),
+        args: Vec<Value>,
+    ) -> BoxFuture<'a, Result<Out, String>> {
+        (**self).resolve(struct_index, field_id, parent, args)
+    }
 }
 
 /// Describes one field of a schema struct to the per-type resolver API.
@@ -126,6 +172,9 @@ pub async fn execute_request(schema: &Schema, resolver: &dyn Resolver, request: 
     let (root, serial) = match request.op {
         Op::Query => (schema.query, false),
         Op::Mutation => (schema.mutation, true),
+        Op::Subscription => {
+            return Response::failure("a subscription is a stream of responses: this endpoint answers with one");
+        }
     };
     let Some(root) = root else {
         return Response::failure("the schema does not support this operation");
@@ -136,6 +185,105 @@ pub async fn execute_request(schema: &Schema, resolver: &dyn Resolver, request: 
     // Resolution order is not fixed, so sort for a stable response.
     errors.sort_by(|a, b| a.path.cmp(&b.path));
     Response { data, errors }
+}
+
+/// Run a subscription: a stream of encoded responses, one per event.
+///
+/// The resolver of the selected field supplies the events; each one is
+/// completed against the request's selection like a query result, so
+/// nested fields resolve per event. An event that fails gives a response
+/// with errors and the stream goes on. It ends when the events end.
+///
+/// A request that is not a subscription is answered once, as by
+/// [`execute`], so a streaming transport can serve everything this way.
+/// An invalid request, or a subscription that cannot start, gives one
+/// failure response.
+///
+/// `resolver` may be a reference, or an `Arc` for a stream that outlives
+/// the caller.
+pub fn subscribe<'a, R>(schema: &'a Schema, resolver: R, request: &[u8]) -> BoxStream<'a, Vec<u8>>
+where
+    R: Resolver + Send + 'a,
+{
+    let request = match Request::decode(schema, request) {
+        Ok(request) => request,
+        Err(e) => return once(Response::failure(format!("invalid request: {e}")).encode_failure()),
+    };
+    subscribe_request(schema, resolver, request)
+}
+
+fn once<'a>(response: Vec<u8>) -> BoxStream<'a, Vec<u8>> {
+    Box::pin(stream::once(async move { response }))
+}
+
+fn encode(schema: &Schema, request: &Request, response: Response) -> Vec<u8> {
+    response
+        .encode(schema, request)
+        .unwrap_or_else(|e| Response::failure(format!("internal error: {e}")).encode_failure())
+}
+
+/// [`subscribe`] for an already decoded request.
+pub fn subscribe_request<'a, R>(schema: &'a Schema, resolver: R, request: Request) -> BoxStream<'a, Vec<u8>>
+where
+    R: Resolver + Send + 'a,
+{
+    enum State {
+        Start,
+        Running(EventStream<Out>),
+    }
+    struct Subscription<'a, R> {
+        schema: &'a Schema,
+        resolver: R,
+        request: Request,
+        state: State,
+    }
+
+    if request.op != Op::Subscription {
+        return Box::pin(stream::once(async move {
+            let response = execute_request(schema, &resolver, &request).await;
+            encode(schema, &request, response)
+        }));
+    }
+    let Some(root) = schema.subscription else {
+        return once(Response::failure("the schema does not support this operation").encode_failure());
+    };
+    let start = Subscription { schema, resolver, request, state: State::Start };
+    Box::pin(stream::unfold(Some(start), move |subscription| async move {
+        let mut sub = subscription?;
+        let (schema, selected) = (sub.schema, &sub.request.selection[0]);
+        let failure = |message: String| Response::failure(message).encode_failure();
+        let Some(fd) = schema.structs[root].field(selected.id) else {
+            return Some((failure(format!("no subscription field with id {}", selected.id)), None));
+        };
+        let run = Run { schema, resolver: &sub.resolver, errors: Mutex::new(Vec::new()) };
+        let here = Path { parent: None, segment: 0 };
+
+        // The first poll starts the subscription; failing to is the one
+        // response of the stream.
+        if let State::Start = sub.state {
+            match sub.resolver.resolve(root, fd.id, &(), run.args(fd, selected)).await {
+                Ok(Out::Stream(events)) => sub.state = State::Running(events),
+                Ok(_) => return Some((failure("resolver did not return a stream for a subscription field".into()), None)),
+                Err(message) => return Some((failure(message), None)),
+            }
+        }
+        let State::Running(events) = &mut sub.state else { unreachable!("started above") };
+        let event = events.next().await?;
+
+        let value = match event {
+            Ok(out) => run.complete(&fd.ty, &selected.sub, out, &here).await,
+            Err(message) => run.fail(Some(&here), message),
+        };
+        let data = match value {
+            Ok(value) => Some(Value::Object(vec![value])),
+            Err(Failed) if fd.ty.nullable => Some(Value::Object(vec![Value::Null])),
+            Err(Failed) => None,
+        };
+        let mut errors = run.errors.into_inner().unwrap_or_else(|e| e.into_inner());
+        errors.sort_by(|a, b| a.path.cmp(&b.path));
+        let bytes = encode(schema, &sub.request, Response { data, errors });
+        Some((bytes, Some(sub)))
+    }))
 }
 
 /// Marker: a non-nullable value failed, so the failure moves up to the
@@ -222,19 +370,22 @@ impl<'a> Run<'a> {
         f: &FieldSel,
         path: &Path<'_>,
     ) -> Result<Value, Failed> {
-        let args = fd
-            .args
+        match self.resolver.resolve(st, fd.id, parent, self.args(fd, f)).await {
+            Ok(out) => self.complete(&fd.ty, &f.sub, out, path).await,
+            Err(message) => self.fail(Some(path), message),
+        }
+    }
+
+    /// One value per declared argument, in schema order, defaults applied.
+    fn args(&self, fd: &Field, f: &FieldSel) -> Vec<Value> {
+        fd.args
             .iter()
             .map(|ad| match (f.args.iter().find(|(id, _)| *id == ad.id), &ad.default) {
                 (Some((_, v)), _) => v.clone(),
                 (None, Some(lit)) => literal_value(lit, &ad.ty),
                 (None, None) => Value::Null,
             })
-            .collect();
-        match self.resolver.resolve(st, fd.id, parent, args).await {
-            Ok(out) => self.complete(&fd.ty, &f.sub, out, path).await,
-            Err(message) => self.fail(Some(path), message),
-        }
+            .collect()
     }
 
     /// Turn a resolver's output into a response value, resolving nested selections.
@@ -293,6 +444,7 @@ impl<'a> Run<'a> {
                         None => Ok(Value::Union(0, Box::new(Value::Null))),
                     }
                 }
+                (_, _, Out::Stream(_)) => self.fail(Some(path), "resolver returned a stream outside a subscription"),
                 _ => self.fail(Some(path), "resolver returned a value of the wrong shape"),
             }
         })

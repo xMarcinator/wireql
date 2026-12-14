@@ -20,7 +20,7 @@ no arguments.
 - **Errors** come from the parser the code generator uses, so the editor
   shows what a build would stop on. That parser stops at the first error:
   there is one diagnostic at a time.
-- **Completion**: `struct`/`enum`/`union`/`input`/`query`/`mutation` at the
+- **Completion**: `struct`/`enum`/`union`/`input`/`query`/`mutation`/`subscription` at the
   top level; in type position the types that fit there (a field can return a
   struct or a union but not an input; an argument the other way round; a
   union variant only structs); where an id goes, the next free one.

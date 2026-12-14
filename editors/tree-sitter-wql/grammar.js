@@ -27,11 +27,13 @@ module.exports = grammar({
         $.input_definition,
         $.query_definition,
         $.mutation_definition,
+        $.subscription_definition,
       ),
 
     struct_definition: ($) => seq("struct", field("name", $._type_identifier), field("body", $.field_list)),
     query_definition: ($) => seq("query", field("body", $.field_list)),
     mutation_definition: ($) => seq("mutation", field("body", $.field_list)),
+    subscription_definition: ($) => seq("subscription", field("body", $.field_list)),
 
     enum_definition: ($) => seq("enum", field("name", $._type_identifier), "{", repeat($.enum_value), "}"),
     enum_value: ($) => seq(field("id", $.id), ":", field("name", $.identifier), optional(",")),

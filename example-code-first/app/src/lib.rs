@@ -176,4 +176,9 @@ impl Resolvers for Backend {
         posts.push(post.clone());
         Ok(post)
     }
+
+    /// A subscription field returns a stream; here one that ends by itself.
+    async fn subscription_countdown(&self, from: u32) -> R<wireql::EventStream<u32>> {
+        Ok(wireql::events(futures_util::stream::iter((0..=from).rev().map(Ok))))
+    }
 }

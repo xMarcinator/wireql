@@ -13,6 +13,7 @@
 //!
 //! query    { 1: user(1: id u64) User? }
 //! mutation { 1: createPost(1: title string) Post }
+//! subscription { 1: postCreated Post }      // a stream of values
 //! ```
 
 mod parser;
@@ -54,9 +55,11 @@ macro_rules! bail {
     ($($t:tt)*) => { return ::std::result::Result::Err($crate::Error(format!($($t)*))) };
 }
 
-/// Names of the two root structs created by `query { }` and `mutation { }`.
+/// Names of the root structs created by `query { }`, `mutation { }` and
+/// `subscription { }`.
 pub const QUERY_ROOT: &str = "Query";
 pub const MUTATION_ROOT: &str = "Mutation";
+pub const SUBSCRIPTION_ROOT: &str = "Subscription";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scalar {
@@ -231,6 +234,9 @@ pub struct Schema {
     pub query: Option<usize>,
     /// Index of the `mutation { }` root struct, if declared.
     pub mutation: Option<usize>,
+    /// Index of the `subscription { }` root struct, if declared. Each of its
+    /// fields is a stream of values of the field's type.
+    pub subscription: Option<usize>,
 }
 
 impl Schema {
@@ -240,7 +246,8 @@ impl Schema {
     }
 
     pub fn is_root(&self, struct_index: usize) -> bool {
-        self.query == Some(struct_index) || self.mutation == Some(struct_index)
+        let root = Some(struct_index);
+        self.query == root || self.mutation == root || self.subscription == root
     }
 }
 
@@ -408,5 +415,23 @@ query { 1: hits [Hit] }";
         let broken = syntax::analyze("struct A { 1: x u32 }\nstruct B { 1: y }");
         assert!(broken.error.is_some());
         assert_eq!(broken.outline.decls.len(), 1);
+    }
+
+    #[test]
+    fn parses_subscriptions() {
+        let s = Schema::parse("struct Post { 1: id u64 }\nsubscription { 1: postCreated(1: author u64?) Post  2: ticks u32 }").unwrap();
+        let root = s.subscription.unwrap();
+        assert!(s.is_root(root) && s.query.is_none());
+        assert_eq!(s.structs[root].name, SUBSCRIPTION_ROOT);
+        assert_eq!(s.structs[root].fields.len(), 2);
+
+        for (src, want) in [
+            ("struct Subscription { 1: x u32 }", "reserved; use a `subscription { }` block"),
+            ("subscription { 1: x u32 } struct A { 1: s Subscription }", "cannot be used as a field type"),
+            ("subscription { 1: x u32 } subscription { 1: y u32 }", "declared twice"),
+        ] {
+            let err = Schema::parse(src).unwrap_err().to_string();
+            assert!(err.contains(want), "{src}: {err}");
+        }
     }
 }

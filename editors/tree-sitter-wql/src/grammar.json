@@ -36,6 +36,10 @@
         {
           "type": "SYMBOL",
           "name": "mutation_definition"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "subscription_definition"
         }
       ]
     },
@@ -87,6 +91,23 @@
         {
           "type": "STRING",
           "value": "mutation"
+        },
+        {
+          "type": "FIELD",
+          "name": "body",
+          "content": {
+            "type": "SYMBOL",
+            "name": "field_list"
+          }
+        }
+      ]
+    },
+    "subscription_definition": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "subscription"
         },
         {
           "type": "FIELD",

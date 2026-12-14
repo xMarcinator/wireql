@@ -57,7 +57,7 @@ async fn union_default_argument_and_mutation() {
 #[tokio::test]
 async fn rust_definition_produces_the_expected_schema() {
     let schema = blog_api::schema();
-    assert_eq!(schema.structs.len(), 4); // User, Post, Query, Mutation
+    assert_eq!(schema.structs.len(), 5); // User, Post, Query, Mutation, Subscription
     assert!(schema.query.is_some() && schema.mutation.is_some());
     assert!(blog_api::SCHEMA_SOURCE.contains("5: posts(1: first u32 = 10) [Post]"));
     assert!(blog_api::SCHEMA_SOURCE.contains("input NewPost {\n  1: author_id u64\n  2: title string\n  3: body string = \"\"\n  4: tags [string]?\n}"));
@@ -76,4 +76,16 @@ async fn nested_lookups_are_batched() {
     // One call for the posts of both users, one for the two distinct authors
     // of three posts: not 2 + 3 single lookups.
     assert_eq!(backend.take_lookups(), [("posts_by_author", 2), ("user_by_id", 2)]);
+}
+
+#[tokio::test]
+async fn a_subscription_declared_in_rust_streams_until_it_ends() {
+    use futures_util::StreamExt;
+
+    let backend = std::sync::Arc::new(Backend::sample());
+    let op = blog_api::subscription(blog_api::subscription::countdown(2));
+    assert_eq!(op.to_text().unwrap(), "subscription { countdown(from: 2) }");
+    let events: Vec<Vec<u8>> = server::subscribe(backend, &op.encode().unwrap()).collect().await;
+    let values: Vec<u32> = events.iter().map(|event| op.decode(event).unwrap().data).collect();
+    assert_eq!(values, [2, 1, 0]);
 }

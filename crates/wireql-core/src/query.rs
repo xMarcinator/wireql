@@ -16,6 +16,19 @@ const MAX_DEPTH: usize = 64;
 pub enum Op {
     Query = 0,
     Mutation = 1,
+    /// A stream of responses. Selects exactly one field of the
+    /// `subscription { }` root; every event is a response to this request.
+    Subscription = 2,
+}
+
+impl Op {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Op::Query => "query",
+            Op::Mutation => "mutation",
+            Op::Subscription => "subscription",
+        }
+    }
 }
 
 /// One selected field: its id, its arguments and what is selected beneath it.
@@ -46,17 +59,19 @@ pub struct Request {
 }
 
 pub(crate) fn root(schema: &Schema, op: Op) -> Result<usize> {
-    let (root, name) = match op {
-        Op::Query => (schema.query, "query"),
-        Op::Mutation => (schema.mutation, "mutation"),
+    let root = match op {
+        Op::Query => schema.query,
+        Op::Mutation => schema.mutation,
+        Op::Subscription => schema.subscription,
     };
-    root.ok_or_else(|| Error(format!("the schema declares no `{name}` block")))
+    root.ok_or_else(|| Error(format!("the schema declares no `{}` block", op.keyword())))
 }
 
 impl Request {
     /// Encode to bytes, validating against the schema on the way.
     pub fn encode(&self, schema: &Schema) -> Result<Vec<u8>> {
         let root = root(schema, self.op)?;
+        self.check_shape()?;
         let mut w = Writer::new();
         w.u8(VERSION);
         w.u8(self.op as u8);
@@ -74,6 +89,7 @@ impl Request {
         let op = match r.u8()? {
             0 => Op::Query,
             1 => Op::Mutation,
+            2 => Op::Subscription,
             n => bail!("unknown operation kind {n}"),
         };
         let root = root(schema, op)?;
@@ -81,16 +97,42 @@ impl Request {
         if !r.is_empty() {
             bail!("{} unexpected bytes after the request", r.remaining());
         }
-        Ok(Request { op, selection })
+        let request = Request { op, selection };
+        request.check_shape()?;
+        Ok(request)
     }
 
-    /// A human-readable rendering, for logs and debugging.
+    /// Whether the bytes are a subscription request, going by their header
+    /// alone. Lets a transport pick a streaming reply before decoding.
+    pub fn is_subscription(bytes: &[u8]) -> bool {
+        matches!(bytes, [VERSION, 2, ..])
+    }
+
+    fn check_shape(&self) -> Result<()> {
+        if self.op == Op::Subscription && self.selection.len() != 1 {
+            bail!("a subscription selects exactly one field, found {}", self.selection.len());
+        }
+        Ok(())
+    }
+
+    /// Parse the text form: what [`Request::to_text`] prints. The result is
+    /// valid for the schema.
+    ///
+    /// ```text
+    /// query { user(id: 1) { name posts(first: 2) { title } } }
+    /// ```
+    pub fn parse(schema: &Schema, text: &str) -> Result<Request> {
+        let request = crate::text::parse(schema, text)?;
+        // Encoding runs every check a request has to pass.
+        request.encode(schema)?;
+        Ok(request)
+    }
+
+    /// A human-readable rendering, for logs and debugging. [`Request::parse`]
+    /// reads it back.
     pub fn to_text(&self, schema: &Schema) -> Result<String> {
         let root = root(schema, self.op)?;
-        let mut out = String::from(match self.op {
-            Op::Query => "query",
-            Op::Mutation => "mutation",
-        });
+        let mut out = String::from(self.op.keyword());
         text_selection(schema, root, &self.selection, &mut out)?;
         Ok(out)
     }
@@ -272,7 +314,7 @@ fn text_selection(schema: &Schema, st: usize, sel: &[FieldSel], out: &mut String
     Ok(())
 }
 
-fn text_value(schema: &Schema, ty: &Type, v: &Value, out: &mut String) {
+pub(crate) fn text_value(schema: &Schema, ty: &Type, v: &Value, out: &mut String) {
     let _ = match (v, &ty.kind) {
         (Value::Null, _) => write!(out, "null"),
         (Value::Bool(b), _) => write!(out, "{b}"),

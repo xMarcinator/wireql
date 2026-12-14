@@ -9,6 +9,7 @@ default-run = "wireql-example"
 [dependencies]
 wireql.workspace = true
 tokio.workspace = true
+futures-util = "0.3"
 wireql-http.workspace = true
 
 [build-dependencies]

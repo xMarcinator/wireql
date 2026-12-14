@@ -76,6 +76,12 @@ pub mod api {
         #[id(1)]
         create_post: fn(#[id(1)] post: NewPost) -> Post,
     }
+
+    // Each field of `Subscription` is a stream of its type.
+    pub struct Subscription {
+        #[id(1)]
+        countdown: fn(#[id(1)] from: u32) -> u32,
+    }
 }
 
 pub use api::*;

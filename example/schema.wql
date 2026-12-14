@@ -43,3 +43,8 @@ input NewPost {
 mutation {
   1: createPost(1: post NewPost) Post
 }
+
+// Each field is a stream: one response per event.
+subscription {
+  1: postCreated(1: authorId u64?) Post   // null = posts by anyone
+}

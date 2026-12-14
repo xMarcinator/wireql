@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use wireql::Loader;
+use futures_util::stream;
+use tokio::sync::broadcast;
+use wireql::{EventStream, Loader};
 
 /// Code generated from `schema.wql` by `build.rs`.
 pub mod schema {
@@ -43,6 +45,8 @@ pub struct PostRow {
 struct Data {
     users: Vec<UserRow>,
     posts: Mutex<Vec<PostRow>>,
+    /// Every post created from now on, for `subscription { postCreated }`.
+    created: broadcast::Sender<PostRow>,
     /// Every batched lookup made so far: which loader, and how many keys.
     lookups: Mutex<Vec<(&'static str, usize)>>,
 }
@@ -105,7 +109,12 @@ impl Backend {
     }
 
     fn new(users: Vec<UserRow>, posts: Vec<PostRow>) -> Self {
-        let data = Arc::new(Data { users, posts: Mutex::new(posts), lookups: Mutex::new(Vec::new()) });
+        let data = Arc::new(Data {
+            users,
+            posts: Mutex::new(posts),
+            created: broadcast::channel(64).0,
+            lookups: Mutex::new(Vec::new()),
+        });
 
         // One call for the posts of many authors. A real backend would run
         // `SELECT .. WHERE author_id IN (..)` here.
@@ -203,6 +212,27 @@ impl Backend {
         let mut posts = self.data.posts.lock().unwrap();
         let post = PostRow { id: posts.len() as u64 + 1, title, body, author_id, tags: tags.unwrap_or_default() };
         posts.push(post.clone());
+        // Nobody listening is not an error.
+        let _ = self.data.created.send(post.clone());
         Ok(post)
+    }
+}
+
+/// A subscription field returns a stream of the field's type. Each event is
+/// completed like a query result: `Post.author` resolves per event.
+#[wireql::resolvers(on = schema::Subscription, ctx = Backend)]
+impl Backend {
+    async fn post_created(&self, author_id: Option<u64>) -> R<EventStream<PostRow>> {
+        let created = self.data.created.subscribe();
+        Ok(wireql::events(stream::unfold(created, move |mut created| async move {
+            loop {
+                match created.recv().await {
+                    Ok(post) if author_id.is_none_or(|id| id == post.author_id) => return Some((Ok(post), created)),
+                    // Another author's post, or events missed by a slow subscriber.
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        })))
     }
 }

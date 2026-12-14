@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     Arg, Enum, Error, Field, Input, Kind, Literal, Result, Scalar, Schema, Struct, Type, Union, MUTATION_ROOT,
-    QUERY_ROOT,
+    QUERY_ROOT, SUBSCRIPTION_ROOT,
 };
 
 // ---------------------------------------------------------------- positions
@@ -260,6 +260,7 @@ impl Parser {
             let (kind, name, name_span) = match kw.as_str() {
                 "query" => (DeclKind::Query, QUERY_ROOT.to_string(), kw_span),
                 "mutation" => (DeclKind::Mutation, MUTATION_ROOT.to_string(), kw_span),
+                "subscription" => (DeclKind::Subscription, SUBSCRIPTION_ROOT.to_string(), kw_span),
                 "struct" | "enum" | "union" | "input" => {
                     let (name, span) = self.ident()?;
                     let kind = match kw.as_str() {
@@ -268,17 +269,19 @@ impl Parser {
                         "union" => DeclKind::Union,
                         _ => DeclKind::Input,
                     };
-                    if kind == DeclKind::Struct && (name == QUERY_ROOT || name == MUTATION_ROOT) {
-                        fail!(span, "`{name}` is reserved; use a `query {{ }}` or `mutation {{ }}` block");
+                    if kind == DeclKind::Struct && is_root_name(&name) {
+                        fail!(span, "`{name}` is reserved; use a `{} {{ }}` block", name.to_lowercase());
                     }
                     (kind, name, span)
                 }
                 other => {
-                    fail!(kw_span, "expected `struct`, `enum`, `union`, `input`, `query` or `mutation`, found `{other}`")
+                    fail!(kw_span, "expected `struct`, `enum`, `union`, `input`, `query`, `mutation` or `subscription`, found `{other}`")
                 }
             };
             let body = match kind {
-                DeclKind::Struct | DeclKind::Query | DeclKind::Mutation => ItemBody::Struct(self.fields()?),
+                DeclKind::Struct | DeclKind::Query | DeclKind::Mutation | DeclKind::Subscription => {
+                    ItemBody::Struct(self.fields()?)
+                }
                 DeclKind::Enum => ItemBody::Enum(self.numbered_names()?),
                 DeclKind::Union => ItemBody::Union(self.numbered_names()?),
                 DeclKind::Input => {
@@ -354,6 +357,10 @@ impl Parser {
     }
 }
 
+fn is_root_name(name: &str) -> bool {
+    name == QUERY_ROOT || name == MUTATION_ROOT || name == SUBSCRIPTION_ROOT
+}
+
 fn describe(t: &Tok) -> String {
     match t {
         Tok::Ident(s) | Tok::Num(s) => format!("`{s}`"),
@@ -374,13 +381,14 @@ pub enum DeclKind {
     Input,
     Query,
     Mutation,
+    Subscription,
 }
 
 /// One top-level item of a schema file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Decl {
     pub kind: DeclKind,
-    /// `Query` and `Mutation` for the two root blocks.
+    /// `Query`, `Mutation` and `Subscription` for the root blocks.
     pub name: String,
     /// The name; for the root blocks, the keyword.
     pub name_span: Span,
@@ -466,7 +474,7 @@ impl Resolver<'_> {
                 } else {
                     match self.names.get(name) {
                         Some(Named::Struct(i)) => {
-                            if name == QUERY_ROOT || name == MUTATION_ROOT {
+                            if is_root_name(name) {
                                 fail!(raw.span, "`{name}` cannot be used as a field type");
                             }
                             Kind::Struct(*i)
@@ -616,7 +624,7 @@ fn resolve(items: &[Item]) -> Parsed<Schema> {
                     let mut variants = Vec::new();
                     for v in raw_variants {
                         match resolver.names.get(&v.name) {
-                            Some(Named::Struct(s)) if v.name != QUERY_ROOT && v.name != MUTATION_ROOT => {
+                            Some(Named::Struct(s)) if !is_root_name(&v.name) => {
                                 variants.push((v.id, *s))
                             }
                             _ => fail!(v.span, "union `{name}` variant `{}` must be a struct", v.name),
@@ -662,6 +670,7 @@ fn resolve(items: &[Item]) -> Parsed<Schema> {
     }
     schema.query = schema.structs.iter().position(|s| s.name == QUERY_ROOT);
     schema.mutation = schema.structs.iter().position(|s| s.name == MUTATION_ROOT);
+    schema.subscription = schema.structs.iter().position(|s| s.name == SUBSCRIPTION_ROOT);
     Ok(schema)
 }
 
